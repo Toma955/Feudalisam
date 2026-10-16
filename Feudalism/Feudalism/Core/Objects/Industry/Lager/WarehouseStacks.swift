@@ -15,7 +15,8 @@ enum WarehouseStacks {
     static func stockKey(_ gameState: GameState) -> String {
         var parts: [String] = [
             "v\(gameState.placementsVersion)",
-            "e\(gameState.warehouseGoodsEpoch)"
+            "e\(gameState.warehouseGoodsEpoch)",
+            "r\(gameState.warehouseRouteVersion)"
         ]
         let stores = gameState.gameMap.placements
             .filter { $0.objectId == Lager.objectId && !$0.isDestroyed }
@@ -26,12 +27,16 @@ enum WarehouseStacks {
                 .filter { $0 != .gold }
                 .map { "\($0.rawValue):\(gameState.goodAmount($0, of: owner))" }
                 .joined(separator: ",")
-            parts.append("\(placement.id)@\(owner)=\(amounts)")
+            let slots = (gameState.warehouseLayouts[placement.id]?.slots ?? [])
+                .sorted { $0.localRow == $1.localRow ? $0.localCol < $1.localCol : $0.localRow < $1.localRow }
+                .map { "\($0.localRow),\($0.localCol):\($0.good.rawValue)" }
+                .joined(separator: ";")
+            parts.append("\(placement.id)@\(owner)=\(amounts)#\(slots)")
         }
         return parts.joined(separator: "|")
     }
 
-    /// Crta hrpe na poljima skladišta. Zvati s main ili renderer niti (kao smočnica).
+    /// Crta hrpe na poljima skladišta prema zaključanim slotovima (ne mijenja resurs dok se ne isprazni).
     static func syncWorld(on root: SCNNode, gameState: GameState, rows: Int, cols: Int) {
         let key = stockKey(gameState)
         let stamp = "k\(key.hashValue)"
@@ -56,8 +61,6 @@ enum WarehouseStacks {
         let cell = MapScale.worldUnitsPerMapCell
         let halfW = MapScale.worldWidth(cols: cols) / 2
         let halfH = MapScale.worldHeight(rows: rows) / 2
-        /// Kontinuirane koordinate: 0 = rub mape, centar ćelije N je N+0.5.
-        /// Građevina 5×5 stoji na centru (row+2.5, col+2.5); jastuci su na ±1.5 od toga.
         func worldContinuous(row: Double, col: Double, y: CGFloat) -> SCNVector3 {
             SCNVector3(
                 CGFloat(col) * cell - halfW,
@@ -65,7 +68,6 @@ enum WarehouseStacks {
                 CGFloat(row) * cell - halfH
             )
         }
-        /// Isti raspored kao BuildingShapes.lager spots (±1.5, ±1.5).
         func padCenter(store: Placement, bay: LagerPlan.Bay) -> (row: Double, col: Double) {
             let midRow = Double(store.row) + Double(store.height) / 2
             let midCol = Double(store.col) + Double(store.width) / 2
@@ -92,18 +94,23 @@ enum WarehouseStacks {
             let ordered = list.sorted {
                 gameState.buildingBirthRank($0.id) < gameState.buildingBirthRank($1.id)
             }
-            var free: [(Placement, LagerPlan.Bay)] = []
+            // Slotovi iz layouta — ista roba ostaje na istom polju dok se ne isprazni.
+            var baysByGood: [Good: [(store: Placement, bay: LagerPlan.Bay)]] = [:]
             for store in ordered {
-                for bay in LagerPlan.bays { free.append((store, bay)) }
+                let slots = gameState.warehouseLayouts[store.id]?.slots ?? []
+                for bay in LagerPlan.bays {
+                    guard let slot = slots.first(where: { bay.contains(localRow: $0.localRow, localCol: $0.localCol) }),
+                          slot.good != .gold else { continue }
+                    baysByGood[slot.good, default: []].append((store, bay))
+                }
             }
-            var cursor = 0
-            for good in Good.allCases where good != .gold {
+            for (good, pads) in baysByGood {
                 var left = gameState.goodAmount(good, of: owner)
                 guard left > 0 else { continue }
                 let limit = max(1, WarehouseSpotNotebook.limit(for: good))
-                while left > 0, cursor < free.count {
+                for (store, bay) in pads {
+                    guard left > 0 else { break }
                     let n = min(limit, left)
-                    let (store, bay) = free[cursor]
                     let pile = makeMarker(good, step: cell)
                     let fill = max(0.45, min(1, CGFloat(n) / CGFloat(limit)))
                     pile.scale = SCNVector3(1, fill, 1)
@@ -115,7 +122,6 @@ enum WarehouseStacks {
                     pile.renderingOrder = 120
                     root.addChildNode(pile)
                     left -= n
-                    cursor += 1
                 }
             }
         }
@@ -207,14 +213,18 @@ enum WarehouseStacks {
         case .flour: return NSColor(red: 0.86, green: 0.82, blue: 0.72, alpha: 1)
         case .beer: return NSColor(red: 0.62, green: 0.42, blue: 0.16, alpha: 1)
         case .hay: return NSColor(red: 0.74, green: 0.62, blue: 0.24, alpha: 1)
+        case .lucerne: return NSColor(red: 0.32, green: 0.58, blue: 0.26, alpha: 1)
         case .wool: return NSColor(red: 0.82, green: 0.80, blue: 0.74, alpha: 1)
         case .corn: return NSColor(red: 0.86, green: 0.72, blue: 0.22, alpha: 1)
+        case .sunflower: return NSColor(red: 0.92, green: 0.74, blue: 0.14, alpha: 1)
         case .grapes: return NSColor(red: 0.42, green: 0.18, blue: 0.38, alpha: 1)
         case .honey: return NSColor(red: 0.86, green: 0.62, blue: 0.16, alpha: 1)
         case .wax: return NSColor(red: 0.90, green: 0.78, blue: 0.42, alpha: 1)
         case .candle: return NSColor(red: 0.92, green: 0.86, blue: 0.62, alpha: 1)
         case .wine: return NSColor(red: 0.42, green: 0.10, blue: 0.16, alpha: 1)
         case .spirits: return NSColor(red: 0.72, green: 0.78, blue: 0.74, alpha: 1)
+        case .coffee: return NSColor(red: 0.36, green: 0.20, blue: 0.10, alpha: 1)
+        case .oil: return NSColor(red: 0.88, green: 0.78, blue: 0.28, alpha: 1)
         default: return NSColor(red: 0.55, green: 0.36, blue: 0.18, alpha: 1)
         }
     }

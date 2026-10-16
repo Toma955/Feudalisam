@@ -46,10 +46,14 @@ enum PriceList {
     static func price(for objectId: String) -> Price {
         switch objectId {
         // Dvor
-        case HugeWall.objectId, SmallWall.objectId, Steps.objectId: return Price(stone: 0)
+        case SmallWall.objectId: return Price(stone: 1)
+        case HugeWall.objectId: return Price(stone: 2)
+        // Stepenice: 1 kamen po skali (visina zida) — vidi WallClimbRules.stepsPrice.
+        case Steps.objectId: return Price(stone: Steps.defaultStepCount)
+        case Ladder.objectId: return Price(wood: 1)
         case Gates.objectId: return Price(stone: 0, wood: 0)
         case Castle.objectId: return Price(stone: 0, wood: 0, gold: 0)
-        case Market.objectId: return Price(wood: 0, gold: 0)
+        case Market.objectId: return Price(wood: 5)
         case Stable.objectId: return Price(wood: 0, gold: 0)
         case Miners.objectId: return Price(wood: 0, gold: 0)
         case Engineering.objectId: return Price(wood: 0, iron: 0, gold: 0)
@@ -79,13 +83,14 @@ enum PriceList {
         case Distillery.objectId: return Price(wood: 0, iron: 0, gold: 0)
         case WineCellar.objectId: return Price(stone: 0, wood: 0)
         case Tavern.objectId: return Price(wood: 0, gold: 0)
-        case Smocnica.objectId: return Price(wood: 0)
+        case Smocnica.objectId: return Price(wood: 5)
         case Canteen.objectId: return Price(wood: 0, gold: 0)
+        case CandleShop.objectId: return Price(wood: 0, iron: 0)
         // Industrija
         case Wood.objectId: return Price(gold: 0)
         case Stone.objectId, SmallRock.objectId, MediumRock.objectId, LargeRock.objectId: return Price(wood: 0)
         case Iron.objectId: return Price(wood: 0)
-        case Lager.objectId: return Price(wood: 0)
+        case Lager.objectId: return .free
         case Carriage.objectId: return Price(wood: 0, iron: 0)
         case Industry.objectId: return Price(wood: 0)
         // Oružje
@@ -116,14 +121,36 @@ enum PriceList {
         Price(gold: type.gold)
     }
 
-    /// Koliko zlata stoji jedna jedinica robe. Zlato se ne kupuje.
+    /// Fiksna cijena jedne jedinice robe u zlatu (katalog Cijene). Zlato nije roba.
     static func shopUnitPrice(_ good: Good) -> Int {
         switch good {
         case .gold: return 0
-        case .iron: return 4
+        // Sirovine
         case .wood, .stone: return 2
-        default: return 3
+        case .iron: return 4
+        case .hop, .hay, .wheat, .corn, .lucerne, .sunflower: return 2
+        case .flour, .oil: return 3
+        // Hrana
+        case .food, .bread, .vegetables, .apple, .banana, .eggs, .milk: return 3
+        case .meat, .chicken, .sausages, .cheese: return 4
+        case .honey: return 4
+        // Piće / luksuz
+        case .beer: return 3
+        case .wine, .spirits: return 5
+        case .grapes, .spices, .flowers, .coffee: return 3
+        case .wax: return 3
+        case .candle: return 4
+        case .wool: return 3
+        // Oružje / oprema
+        case .leather: return 4
+        case .sword, .shield, .bow, .spear: return 6
+        case .horse: return 12
         }
+    }
+
+    /// Sva roba u igri osim novca.
+    static var tradeGoods: [Good] {
+        Good.allCases.filter { $0 != .gold }
     }
 }
 

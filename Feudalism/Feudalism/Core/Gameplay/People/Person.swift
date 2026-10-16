@@ -253,4 +253,6 @@ struct PersonRenderSnapshot: Equatable {
     let visible: Bool
     let layer: MapLayer
     var marked: Bool = false
+    /// Visina iznad tla (vrh zida / stepenice / kula).
+    var walkElevation: Double = 0
 }

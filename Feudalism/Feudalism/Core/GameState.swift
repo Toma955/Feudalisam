@@ -40,6 +40,11 @@ struct MarkedPerson: Identifiable, Equatable {
     static func kingId(_ factionId: String) -> String { "king:\(factionId)" }
 
     var isKing: Bool { id.hasPrefix("king:") }
+
+    var kingFactionId: String? {
+        guard isKing else { return nil }
+        return String(id.dropFirst(5))
+    }
 }
 
 /// Ciljna točka poteza označenih jedinica.
@@ -232,8 +237,18 @@ final class GameState: ObservableObject {
     @Published var isMapEditorMode: Bool = false
     /// Solo graditelj: nema vojne/ekonomske pobjede. Građevine ostaju.
     @Published var isSandboxPlay: Bool = false
-    /// Solo graditelj: nil = igraš kao ti; inače id AI lorda (ime/boja).
+    /// Način iz kataloga (solo građenje / infinity / rat…), prepoznat s mape (broj dvoraca / startova).
+    @Published var selectedGameModeKind: GameModeKind = .soloBuild
+    /// Solo: nil = igraš ti; inače id AI lorda koji sam igra partiju.
     @Published var sandboxPersonaLordId: String? = nil
+    /// Solo trening: AI igra, pauza na potezu, ti ocjenjuješ.
+    @Published var isSoloTrainingActive: Bool = false
+    /// Potez koji čeka Dobro / Loše / Pokaži.
+    @Published var soloTrainingPending: SoloTrainingPending? = nil
+    /// Pokaži: obični bar — ti klikneš građevinu, AI je stavlja gdje želi.
+    @Published var isSoloTrainingShowingCorrect: Bool = false
+    /// Eksperimentalna partija: lord igra bez pauze po potezu; na kraju Da/Ne pregled.
+    @Published var isExperimentMatchActive: Bool = false
     /// false dok se level (mapa, teren) ne učita; tek onda se prikaže igra (bez overlay-a).
     @Published var isLevelReady: Bool = false
 
@@ -257,7 +272,7 @@ final class GameState: ObservableObject {
     let reachability = ReachabilityCache()
     /// Oznake iznad građevina (nema radnika, nema puta, spava) za 3D prikaz.
     let buildingAlerts = BuildingAlertsRuntime()
-    /// Po frakciji (RealmSeat.id): koliko je porcija falilo za zadnji obrok (0 = pojedeno, 1 = smočnica prazna).
+    /// Po frakciji (RealmSeat.id): koliko porcija falilo za zadnji obrok (0 = sve pojedeno).
     @Published var foodShortfall: [String: Int] = [:]
     /// Redoslijed ulaska hrane po frakciji. Prva stavka je prva koja izlazi.
     var foodArrival: [String: [Good]] = [:]
@@ -313,6 +328,8 @@ final class GameState: ObservableObject {
     @Published var markedPeople: [MarkedPerson] = []
     /// Točka na karti – cilj poteza označenih (kralj / vojska / specijalisti).
     @Published var moveOrderMarker: MoveOrderMarker?
+    /// Kad smije sljedeći put razmisliti svaki AI lord (potez 1 = 1 s).
+    var aiNextThinkTurn: [String: Int] = [:]
     /// Podzemni pogled: ista mapa, `Underground.depthMeters` ispod tla.
     @Published private(set) var isUndergroundView = false
     /// Ime objekta kroz koji se ušlo u podzemlje.
@@ -372,7 +389,22 @@ final class GameState: ObservableObject {
                 .filter { $0.objectId == Spring.objectId }
                 .flatMap { $0.coveredCoordinates() }
         )
-        let targets = coordinates ?? gameMap.allCoordinates()
+        let targets: [MapCoordinate]
+        if let coordinates {
+            targets = coordinates
+        } else {
+            // Samo voda / more / izvor — ne svih 40k ćelija na test mapi.
+            var list: [MapCoordinate] = []
+            list.reserveCapacity(max(64, springCells.count * 2))
+            for coord in gameMap.allCoordinates() {
+                let surface = gameMap.cell(at: coord)?.povrsina
+                if surface == .more || surface == .voda || springCells.contains(coord) {
+                    list.append(coord)
+                }
+            }
+            targets = list
+        }
+        // Bez publish po ćeliji — inače stotine tisuća SwiftUI updatea zaključaju Pokreni.
         for coord in targets {
             guard gameMap.isValid(coord), undergroundMap.isValid(coord) else { continue }
             let surface = gameMap.cell(at: coord)?.povrsina ?? .tlo
@@ -380,9 +412,9 @@ final class GameState: ObservableObject {
             if let water = UndergroundTerrain.waterOccupation(surface: surface, underSpring: underSpring) {
                 // More: šuplje korito (visina 0 + vizualni dno/bokovi). Rijeka/izvor: i dalje puno na 10.
                 let fill: CGFloat = (water == .more) ? 0 : UndergroundTerrain.filledHeight
-                undergroundMap.setUndergroundFill(at: coord, surface: water, fillHeight: fill)
+                undergroundMap.setUndergroundFill(at: coord, surface: water, fillHeight: fill, publish: false)
             } else if let current = undergroundMap.cell(at: coord)?.povrsina, current == .more || current == .voda {
-                undergroundMap.setUndergroundFill(at: coord, surface: .tlo)
+                undergroundMap.setUndergroundFill(at: coord, surface: .tlo, publish: false)
             }
         }
         // Verziju diže pozivatelj (paintPad / bumpEditorCellsVersion) — ne ovdje.
@@ -437,7 +469,41 @@ final class GameState: ObservableObject {
         if isUndergroundView {
             return BuildRules.undergroundViolation(objectId: objectId)
         }
-        return BuildRules.violation(objectId: objectId, row: row, col: col, width: width, height: height, map: gameMap, groundwater: groundwater)
+        if let reason = BuildRules.violation(
+            objectId: objectId,
+            row: row,
+            col: col,
+            width: width,
+            height: height,
+            map: gameMap,
+            groundwater: groundwater
+        ) {
+            return reason
+        }
+        if !isMapEditorMode,
+           realmSeats.seats.contains(where: { $0.castleOverlaps(row: row, col: col, width: width, height: height) }) {
+            return "Unutar dvorca se ne može graditi."
+        }
+        if !isMapEditorMode,
+           realmSeats.seats.contains(where: { hearthGatheringOverlaps(seat: $0, row: row, col: col, width: width, height: height) }) {
+            return "Oko vatre (okupljanje) se ne može graditi."
+        }
+        return nil
+    }
+
+    /// Vatra + fiksno dvorište okupljanja — sveto / zauzeto, bez gradnje.
+    func hearthGatheringOverlaps(seat: RealmSeat, row: Int, col: Int, width: Int, height: Int) -> Bool {
+        let hearth = hearthCell(of: seat)
+        let radius = GatheringHearth.buildClearRadius
+        let rMax = row + max(1, height)
+        let cMax = col + max(1, width)
+        for r in row..<rMax {
+            for c in col..<cMax {
+                let d = hypot(Double(r) + 0.5 - hearth.row, Double(c) + 0.5 - hearth.col)
+                if d < radius { return true }
+            }
+        }
+        return false
     }
 
     /// Ima li bunar vodu (barem dio tlocrta iznad podzemne vode).
@@ -540,7 +606,22 @@ final class GameState: ObservableObject {
     }
 
     /// Odabrani objekt za postavljanje (npr. HugeWall.objectId); nil = ništa odabrano.
-    @Published var selectedPlacementObjectId: String?
+    @Published var selectedPlacementObjectId: String? {
+        didSet {
+            if selectedPlacementObjectId != oldValue {
+                placementRotationQuarters = 0
+            }
+        }
+    }
+    /// Orjentacija duha pri postavljanju (0…3). Trackpad rotacija / tipka R.
+    @Published private(set) var placementRotationQuarters: Int = 0
+
+    /// Rotiraj duh za ±90° (samo dok je odabran rotabilan objekt).
+    func stepPlacementRotation(clockwise: Bool = true) {
+        guard let id = selectedPlacementObjectId, PlacementRotation.isAllowed(objectId: id) else { return }
+        let step = clockwise ? 1 : 3
+        placementRotationQuarters = (placementRotationQuarters + step) % 4
+    }
     /// Natpis zgrade u donjem baru. Nil = obična traka alata. Za sada samo dvorac.
     @Published var inspectedBuildingTitle: String? {
         didSet {
@@ -600,6 +681,9 @@ final class GameState: ObservableObject {
     @Published var currentLevelName: String?
     /// true kad je solo pokrenut s mapom učitanoj iz datoteke (Maps/…); scena gradi teren iz gameMap umjesto Level.scn/SoloLevel.scn.
     @Published var soloMapLoadedFromFile: Bool = false
+    /// Snapshot objekata na početku partije — „Ponovno pokreni” vraća ovo, ne praznu mapu.
+    private var matchStartSurfacePlacements: [Placement] = []
+    private var matchStartUndergroundPlacements: [Placement] = []
     /// Povećava se kad se mapa učita, da se teren iznova izgradi.
     @Published var mapSceneEpoch: Int = 0
 
@@ -618,6 +702,22 @@ final class GameState: ObservableObject {
     func bumpPlacementsVersion() {
         placementsVersion += 1
     }
+
+    /// >0 = place ne šalje SwiftUI update (zidna linija / batch).
+    private var placementBatchDepth: Int = 0
+
+    /// Više place poziva, jedan refresh scene na kraju (sprječava crash / freeze kod malog zida).
+    func withPlacementBatch(_ body: () -> Void) {
+        placementBatchDepth += 1
+        body()
+        placementBatchDepth -= 1
+        if placementBatchDepth == 0 {
+            placementsVersion += 1
+            objectWillChange.send()
+        }
+    }
+
+    private var publishesPlacementLive: Bool { placementBatchDepth == 0 }
 
     /// Broj tickova akumuliranih po placementu za transformere (pivovara: nakon N tickova uzme hmelj, stvori pivo).
     private var transformerTicksAccumulated: [String: Int] = [:]
@@ -1064,6 +1164,25 @@ final class GameState: ObservableObject {
 
     var isSoloMode: Bool { gameMode == .solo }
 
+    /// Broj startova / dvoraca na trenutnoj mapi.
+    var mapLordStartCount: Int {
+        max(1, gameMap.orderedLordStarts.count)
+    }
+
+    /// Dopušteni načini za trenutnu mapu (1 dvorac → solo/infinity; 2+ → rat/ekonomija/diplomacija).
+    var allowedGameModesForMap: [GameModeKind] {
+        GameModeKind.allowed(forLordStartCount: mapLordStartCount)
+    }
+
+    /// Uskladi `selectedGameModeKind` s brojem startova na mapi.
+    func syncGameModeKindFromMap() {
+        let allowed = allowedGameModesForMap
+        if !allowed.contains(selectedGameModeKind) {
+            selectedGameModeKind = GameModeKind.preferred(forLordStartCount: mapLordStartCount)
+        }
+        isSandboxPlay = (selectedGameModeKind == .soloBuild || selectedGameModeKind == .infinity)
+    }
+
     var showsGraphics: Bool { matchPresentation == .graphics }
 
     /// Solo: pogled na geometrijsku sredinu mape, gdje stoje dvorac i kralj.
@@ -1094,7 +1213,11 @@ final class GameState: ObservableObject {
 
     func beginMatchClock() {
         startMatchTimer()
-        MatchHistoryStore.shared.beginRecording(from: self)
+        if isExperimentMatchActive {
+            MatchHistoryStore.shared.beginRecording(from: self, forced: true, kindOverride: .experimental)
+        } else {
+            MatchHistoryStore.shared.beginRecording(from: self)
+        }
     }
 
     private func startMatchTimer() {
@@ -1113,6 +1236,14 @@ final class GameState: ObservableObject {
     }
 
     /// Jedan korak pravila. Ne ovisi o mapi ni o animaciji.
+    /// ContentView prati ovo da otvori/zatvori pause izbornik (npr. tipka P iz SceneKit-a).
+    @Published var pauseMenuToggleTick: Int = 0
+
+    func requestPauseMenuToggle() {
+        guard !isShowingMainMenu, !isMapEditorMode, isLevelReady else { return }
+        pauseMenuToggleTick &+= 1
+    }
+
     func pauseGame() {
         guard !isGamePaused, !isShowingMainMenu else { return }
         isGamePaused = true
@@ -1242,20 +1373,42 @@ final class GameState: ObservableObject {
     func setRealms(_ newRealms: [Realm]) {
         realms = newRealms
         playerRealmId = newRealms.first { $0.isPlayerControlled }?.id
+            ?? ((isSoloMode || isSandboxPlay) ? newRealms.first?.id : nil)
+    }
+
+    /// Solo: odabran je AI lord — on igra, ti gledaš.
+    var isSandboxAIPlaying: Bool {
+        isSandboxPlay && realms.contains { !$0.isPlayerControlled && $0.aiProfileId != nil }
     }
 
     /// Prikaži glavni izbornik (nazad iz igre).
     func showMainMenu() {
         noteProfileMatch()
         NotificationCenter.default.post(name: .feudalismStopMapScene, object: nil)
-        MatchHistoryStore.shared.finishRecording(from: self)
+        let wasExperiment = isExperimentMatchActive
+        let savedId = MatchHistoryStore.shared.finishRecording(from: self)
         isGamePaused = false
         leaveUnderground()
         endMatchClock()
         clearRealmSeats()
         isShowingMainMenu = true
         isSandboxPlay = false
+        isSoloTrainingActive = false
+        soloTrainingPending = nil
+        isSoloTrainingShowingCorrect = false
+        isExperimentMatchActive = false
         cancelOpeningSupplies()
+        // Nakon remounta MainMenija (App prebaci view) — async da onAppear / tick uhvati pregled.
+        if wasExperiment {
+            let matchId = savedId
+            DispatchQueue.main.async {
+                if let matchId {
+                    TrainingSession.shared.openExperimentReview(matchId: matchId)
+                } else {
+                    TrainingSession.shared.openExperimentReviewEmpty()
+                }
+            }
+        }
     }
 
     /// Jednom po partiji zapiše sate i broj partija na profil.
@@ -1266,15 +1419,18 @@ final class GameState: ObservableObject {
         profileStatsNoted = true
     }
 
-    /// Ista partija ispočetka: prazna mapa, resursi na početak, kralj opet u sredini.
+    /// Ista partija ispočetka: objekti s početka partije, resursi na početak, kralj opet u sredini.
     func restartCurrentMatch() {
         MatchHistoryStore.shared.finishRecording(from: self)
         isGamePaused = false
+        soloTrainingPending = nil
+        isSoloTrainingShowingCorrect = false
         leaveUnderground()
         endMatchClock()
         clearRealmSeats()
-        gameMap.replacePlacements([])
-        undergroundMap.replacePlacements([])
+        gameMap.replacePlacements(matchStartSurfacePlacements)
+        undergroundMap.replacePlacements(matchStartUndergroundPlacements)
+        seedBuildingBirth()
         placementsVersion += 1
         currentTurn = 1
         food = 80
@@ -1309,8 +1465,22 @@ final class GameState: ObservableObject {
         AudioManager.shared.playMapMusicIfAvailable(volume: effectiveMusicVolume)
     }
 
+    /// Spremi trenutne objekte kao početno stanje mape (za „Ponovno pokreni”).
+    private func captureMatchStartMapState() {
+        matchStartSurfacePlacements = gameMap.placements
+        matchStartUndergroundPlacements = undergroundMap.placements
+    }
+
     func captureMatchRecording() -> String {
-        MatchHistoryStore.shared.captureNow(from: self)
+        recordThisMatch = true
+        return MatchHistoryStore.shared.captureNow(from: self)
+    }
+
+    /// Pauza / postavke: zaustavi snimanje i spremi snimku; gasi zastavicu Snimi.
+    func stopAndSaveMatchRecording(title: String? = nil) -> String {
+        let message = MatchHistoryStore.shared.stopAndSaveRecording(from: self, title: title)
+        recordThisMatch = false
+        return message
     }
 
     /// Zadnje auto-spremanje (Application Support/Feudalism/saves/auto.json).
@@ -1550,6 +1720,7 @@ final class GameState: ObservableObject {
         refreshPeopleCount()
         refreshBuildingAlerts()
         placementsVersion += 1
+        captureMatchStartMapState()
         objectWillChange.send()
         return nil
     }
@@ -1615,6 +1786,7 @@ final class GameState: ObservableObject {
             resources.resetForNewSoloGame()
             transformerTicksAccumulated = [:]
         }
+        captureMatchStartMapState()
     }
 
     /// Dodaj sebe (human lord) i odabrane AI lordove, pa pokreni igru. Solo = samo ti; mapSize određuje veličinu mape.
@@ -1694,8 +1866,7 @@ final class GameState: ObservableObject {
     ) {
         isSandboxPlay = sandboxPlay
         matchPresentation = .graphics
-        let persona = sandboxPersonaIdentity()
-        setRealms([Realm(name: persona.name, colorHex: persona.colorHex, lordType: .human)])
+        setRealms(makeSandboxRealms())
         guard let root = MapStorage.mapsRoot() else { return }
         let fileURL = root.appendingPathComponent(entry.path)
         guard let data = MapFileManager.load(from: fileURL) else { return }
@@ -1711,14 +1882,193 @@ final class GameState: ObservableObject {
         grantSandboxOpening()
     }
 
-    /// Ime i boja frakcije u Solo graditelju (ti ili odabrani AI lord).
-    func sandboxPersonaIdentity() -> (name: String, colorHex: String) {
+    /// Snimka stanja za undo u solo treningu.
+    func captureTrainingCheckpoint() -> Data? {
+        try? JSONEncoder().encode(makeMatchSave(elapsedSeconds: max(0, currentTurn - 1)))
+    }
+
+    /// Vrati partiju na snimku (loša ocjena → vrijeme unatrag).
+    @discardableResult
+    func restoreTrainingCheckpoint(_ data: Data) -> Bool {
+        guard let save = try? JSONDecoder().decode(SoloMatchSave.self, from: data) else { return false }
+        return applyMatchSave(save) == nil
+    }
+
+    /// Trening: pokreni Solo s jednim AI lordom; on igra, ti ocjenjuješ.
+    func startSoloTrainingSession(profileId: String) {
+        guard AILordProfileStore.shared.profile(id: profileId) != nil else { return }
+        AILordProfileStore.shared.syncCatalogLaw()
+        sandboxPersonaLordId = profileId
+        isSoloTrainingActive = true
+        isExperimentMatchActive = false
+        soloTrainingPending = nil
+        isSoloTrainingShowingCorrect = false
+        isSandboxPlay = true
+        matchPresentation = .graphics
+        setRealms(makeSandboxRealms())
+        currentLevelName = "Level"
+        soloMapLoadedFromFile = false
+        SceneKitLevelLoader.deleteSoloLevelFiles()
+        startNewGame()
+        resources.resetForNewSoloGame()
+        food = 0
+        hay = 0
+        hop = 0
+    }
+
+    /// Eksperiment: lord igra kontinuirano (snima se). Na izlazu → popis poteza Da/Ne.
+    /// Bez pripremljene mape — prazni Level (legacy). Preferiraj `startExperimentWithPreparedMap`.
+    func startExperimentMatchSession(profileId: String) {
+        guard AILordProfileStore.shared.profile(id: profileId) != nil else { return }
+        prepareExperimentSession(profileId: profileId)
+        setRealms(makeSandboxRealms())
+        currentLevelName = "Level"
+        soloMapLoadedFromFile = false
+        SceneKitLevelLoader.deleteSoloLevelFiles()
+        startNewGame()
+        resources.resetForNewSoloGame()
+        food = 0
+        hay = 0
+        hop = 0
+        // Snimanje (.experimental) kreće u beginMatchClock kad je level spreman.
+    }
+
+    /// Eksperiment s mapom i resursima izabranim u setupu (kao Solo).
+    func startExperimentWithPreparedMap(
+        profileId: String,
+        map: GameMap,
+        loadedFromFile: Bool,
+        undergroundPlacements: [Placement] = []
+    ) {
+        guard AILordProfileStore.shared.profile(id: profileId) != nil else { return }
+        prepareExperimentSession(profileId: profileId)
+        setRealms(makeSandboxRealms())
+        gameMap = map.duplicated()
+        ensureUndergroundMap()
+        undergroundMap.replacePlacements(undergroundPlacements)
+        syncUndergroundWaterOccupation()
+        currentLevelName = nil
+        soloMapLoadedFromFile = loadedFromFile
+        if !loadedFromFile {
+            SceneKitLevelLoader.deleteSoloLevelFiles()
+        }
+        startNewGame()
+        food = 0
+        hay = 0
+        hop = 0
+    }
+
+    private func prepareExperimentSession(profileId: String) {
+        AILordProfileStore.shared.syncCatalogLaw()
+        sandboxPersonaLordId = profileId
+        isSoloTrainingActive = false
+        isExperimentMatchActive = true
+        soloTrainingPending = nil
+        isSoloTrainingShowingCorrect = false
+        isSandboxPlay = true
+        recordThisMatch = true
+        matchPresentation = .graphics
+    }
+
+    /// Dobro / loše u solo treningu.
+    func judgeSoloTraining(_ quality: DecisionQuality) {
+        guard let pending = soloTrainingPending, !isSoloTrainingShowingCorrect else { return }
+        _ = AILordProfileStore.shared.applyLiveJudgment(
+            profileId: pending.profileId,
+            stateFeatures: pending.stateFeatures,
+            actionId: pending.actionId,
+            quality: quality
+        )
+        if quality == .bad {
+            _ = restoreTrainingCheckpoint(pending.checkpoint)
+        }
+        soloTrainingPending = nil
+        selectedPlacementObjectId = nil
+        if isGamePaused {
+            resumeGame()
+        }
+    }
+
+    /// Pokaži: vrati krivi potez, otvori bar da izabereš ispravnu građevinu.
+    func beginSoloTrainingShow() {
+        guard let pending = soloTrainingPending else { return }
+        _ = restoreTrainingCheckpoint(pending.checkpoint)
+        isSoloTrainingShowingCorrect = true
+        selectedPlacementObjectId = nil
+        inspectedBuildingTitle = nil
+        inspectedPlacementId = nil
+    }
+
+    /// Poništi prikaz — bez učenja, nastavi.
+    func cancelSoloTrainingShow() {
+        guard isSoloTrainingShowingCorrect else { return }
+        isSoloTrainingShowingCorrect = false
+        soloTrainingPending = nil
+        selectedPlacementObjectId = nil
+        if isGamePaused {
+            resumeGame()
+        }
+    }
+
+    /// Ti si kliknuo građevinu: kazni stari potez, AI stavlja ovu gdje želi, nagradi ispravno.
+    func completeSoloTrainingShow(objectId: String) {
+        guard isSoloTrainingShowingCorrect, let pending = soloTrainingPending else { return }
+        _ = AILordProfileStore.shared.applyLiveJudgment(
+            profileId: pending.profileId,
+            stateFeatures: pending.stateFeatures,
+            actionId: pending.actionId,
+            quality: .bad
+        )
+        let owner = playerSeat?.id ?? pending.lordId
+        var placed = false
+        if let seat = realmSeats.seats.first(where: { $0.id == owner || $0.realmIds.contains(pending.lordId) })
+            ?? playerSeat
+            ?? realmSeats.seats.first,
+           let spot = findAIBuildSpot(
+            objectId: objectId,
+            nearRow: Int(seat.castleRow.rounded()),
+            nearCol: Int(seat.castleCol.rounded())
+           ) {
+            placed = placeAIBuilding(objectId: objectId, owner: seat.id, row: spot.row, col: spot.col)
+        }
+        let correctId = "action:build:\(objectId)"
+        if placed {
+            _ = AILordProfileStore.shared.applyLiveJudgment(
+                profileId: pending.profileId,
+                stateFeatures: pending.stateFeatures,
+                actionId: correctId,
+                quality: .good
+            )
+        }
+        isSoloTrainingShowingCorrect = false
+        soloTrainingPending = nil
+        selectedPlacementObjectId = nil
+        if isGamePaused {
+            resumeGame()
+        }
+    }
+
+    /// Solo: jedna osoba — ti (human) ili jedan AI lord.
+    func makeSandboxRealms() -> [Realm] {
         if let id = sandboxPersonaLordId,
            let profile = AILordProfileStore.shared.profile(id: id) {
-            return (profile.localizedName(language: appLanguage), profile.displayColorHex)
+            return [
+                Realm(
+                    name: profile.localizedName(language: appLanguage),
+                    colorHex: profile.displayColorHex,
+                    lordType: .computer,
+                    aiProfileId: profile.id
+                )
+            ]
         }
         let name = playerProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (name.isEmpty ? "Igrač" : name, "2E86AB")
+        return [
+            Realm(
+                name: name.isEmpty ? "Igrač" : name,
+                colorHex: "2E86AB",
+                lordType: .human
+            )
+        ]
     }
 
     /// Solo graditelj: kreni s već pripremljenom mapom (učitanom u izborniku).
@@ -1736,14 +2086,11 @@ final class GameState: ObservableObject {
     ) {
         isSandboxPlay = true
         matchPresentation = .graphics
-        let persona = sandboxPersonaIdentity()
-        setRealms([Realm(
-            name: persona.name,
-            colorHex: persona.colorHex,
-            lordType: .human
-        )])
-        gameMap = map
-        ensureUndergroundMap()
+        setRealms(makeSandboxRealms())
+        // Kopija — inače SoloSetup.preparedMap i gameMap dijele istu instancu i igra/restart briše katalog.
+        gameMap = map.duplicated()
+        // Uvijek svježe podzemlje — inače ostane stara 200×200 mapa i sync mora čišćati sve ćelije.
+        undergroundMap = GameMap.makeFilledUnderground(rows: map.rows, cols: map.cols)
         undergroundMap.replacePlacements(undergroundPlacements)
         syncUndergroundWaterOccupation()
         currentLevelName = nil
@@ -1917,12 +2264,9 @@ final class GameState: ObservableObject {
         return buildingBirth[id] ?? 0
     }
 
-    /// Solo graditelj dobiva do 100 zlatnika. Jabuke stižu samo ako imaju polje u skladištu.
+    /// Više se ne dodaju besplatni resursi — Solo dobiva samo ono iz panela Resursi.
     private func grantSandboxOpening() {
-        guard isSandboxPlay else { return }
-        let missingGold = max(0, 100 - resources.gold)
-        if missingGold > 0 { resources.add(gold: missingGold) }
-        queueStartGoods([(.apple, 100)])
+        // Namjerno prazno.
     }
 
     /// Spremi trenutnu mapu (teren, visine, građevine) u odabranu datoteku.
@@ -1990,7 +2334,9 @@ final class GameState: ObservableObject {
         let filePath = fileURL.standardizedFileURL.path
         guard filePath.hasPrefix(rootPath + "/") else { return }
         let rel = String(filePath.dropFirst(rootPath.count + 1))
-        let slot = MapEditorSlot.solo
+        let startCount = max(1, data.lordStartSlots.count)
+        let slot = MapEditorSlot.fromStartCount(startCount)
+        let modeTags = GameModeKind.allowed(forLordStartCount: startCount).map(\.catalogTag)
         let entry = MapCatalogEntry(
             path: rel,
             rows: data.rows,
@@ -1999,7 +2345,7 @@ final class GameState: ObservableObject {
             displayName: data.mapName,
             sizeCategory: MapSizeCategory.from(rows: data.rows, cols: data.cols).rawValue,
             suggestedPlayers: slot.defaultSuggestedPlayers,
-            tags: slot.defaultTags
+            tags: Array(Set(slot.defaultTags + modeTags)).sorted()
         )
         MapCatalog.addOrUpdate(entry: entry)
     }
@@ -2017,6 +2363,7 @@ final class GameState: ObservableObject {
         if let polys = data.seaPolygons { newMap.setSeaPolygons(polys) }
         gameMap = newMap
         applyUndergroundLayer(from: data)
+        syncGameModeKindFromMap()
     }
 
     /// Promijeni veličinu mape (nova igra).
@@ -2032,6 +2379,10 @@ extension GameState {
         guard !isGamePaused else { return false }
         placementError = nil
         buildShortage = nil
+        if isSandboxAIPlaying {
+            placementError = "AI lord igra ovu partiju."
+            return false
+        }
         placementDebugLog("GameState.placeSelectedObjectAt row=\(row) col=\(col) selected=\(selectedPlacementObjectId ?? "nil")")
         guard let objectId = selectedPlacementObjectId else {
             let msg = "Nije odabran objekt za postavljanje. Prvo odaberi Zid (Dvor → Zid)."
@@ -2043,22 +2394,61 @@ extension GameState {
             placementDebugLog("FAIL wall build conditions not met row=\(row) col=\(col)")
             return false
         }
-        let price = PriceList.price(for: objectId)
+        // Ljestve: 1 daska, isključivo na zid (ne zauzimaju novu ćeliju).
+        if objectId == Ladder.objectId {
+            return placeLadderOnWall(row: row, col: col, playSound: playSound)
+        }
+        let price: Price
+        if objectId == Steps.objectId {
+            guard let wall = WallClimbRules.adjacentWall(row: row, col: col, map: activeMap) else {
+                placementError = "Stepenice počinju samo od zida (veliki ili mali)."
+                return false
+            }
+            price = WallClimbRules.stepsPrice(wallObjectId: wall.objectId)
+        } else {
+            price = PriceList.price(for: objectId)
+        }
         if !isMapEditorMode, !canAfford(price) {
             presentBuildShortage(objectId: objectId, price: price)
             return false
         }
         let obj = ObjectCatalog.shared.object(id: objectId)
-        let width = obj?.size.width ?? 1
-        let height = obj?.size.height ?? 1
-        placementDebugLog("object=\(objectId) size=\(width)x\(height)")
+        guard let baseSize = BuildRules.placementSize(
+            objectId: objectId,
+            row: row,
+            col: col,
+            map: activeMap,
+            catalogWidth: obj?.size.width ?? 1,
+            catalogHeight: obj?.size.height ?? 1
+        ) else {
+            let msg = BuildRules.isLivestock(objectId)
+                ? "Životinjska farma: tor na zelenom (tlo / plodna) ili štala na ravnoj podlozi."
+                : "Ne može se staviti ovdje."
+            placementError = msg
+            placementDebugLog("FAIL no footprint object=\(objectId) row=\(row) col=\(col)")
+            return false
+        }
+        let rotQ = PlacementRotation.isAllowed(objectId: objectId) ? placementRotationQuarters : 0
+        let size = PlacementRotation.size(width: baseSize.width, height: baseSize.height, quarters: rotQ)
+        let width = size.width
+        let height = size.height
+        placementDebugLog("object=\(objectId) size=\(width)x\(height) rot=\(rotQ)")
         if let reason = buildRuleViolation(objectId: objectId, row: row, col: col, width: width, height: height) {
             placementError = reason
             placementDebugLog("FAIL build rule object=\(objectId) row=\(row) col=\(col): \(reason)")
             return false
         }
         let owner = isMapEditorMode ? nil : playerSeat?.id
-        guard let placed = activeMap.place(objectId: objectId, width: width, height: height, atRow: row, col: col, ownerId: owner) else {
+        guard let placed = activeMap.place(
+            objectId: objectId,
+            width: width,
+            height: height,
+            atRow: row,
+            col: col,
+            ownerId: owner,
+            rotationQuarters: rotQ,
+            publish: publishesPlacementLive
+        ) else {
             let msg = "Ne može se staviti na (\(row), \(col)) – ćelija zauzeta ili izvan mape \(activeMap.displayDimensionString)."
             placementError = msg
             placementDebugLog("FAIL map.place returned nil object=\(objectId) row=\(row) col=\(col)")
@@ -2069,14 +2459,23 @@ extension GameState {
             if objectId == Carriage.objectId { ensureTransportLine(for: placed) }
         }
         noteBuildingBorn(placed.id)
+        if objectId == Steps.objectId,
+           let wall = WallClimbRules.adjacentWall(row: row, col: col, map: activeMap) {
+            var state = buildingStates[placed.id] ?? BuildingState()
+            state.climbStepCount = WallClimbRules.stepCount(forWall: wall.objectId)
+            state.climbStepIndex = 0
+            buildingStates[placed.id] = state
+        }
         if objectId == Spring.objectId {
             var state = buildingStates[placed.id] ?? BuildingState()
             state.springFlow = UndergroundTerrain.defaultSpringFlow
             buildingStates[placed.id] = state
             syncUndergroundWaterOccupation(at: placed.coveredCoordinates())
         }
-        placementsVersion += 1
-        objectWillChange.send()
+        if publishesPlacementLive {
+            placementsVersion += 1
+            objectWillChange.send()
+        }
         if playSound && playPlacementSound {
             AudioManager.shared.playSound(named: "place", volume: effectiveSoundsVolume)
         }
@@ -2096,6 +2495,95 @@ extension GameState {
             MatchHistoryStore.shared.noteBuild(from: self, name: name, objectId: objectId, row: row, col: col)
             profileBuildingsPlaced += 1
         }
+        return true
+    }
+
+    /// Ljestve: 1 drvo, na zidu (klik na zid ili ćeliju uz zid).
+    @discardableResult
+    func placeLadderOnWall(row: Int, col: Int, playSound: Bool = true) -> Bool {
+        guard let wall = WallClimbRules.wallForLadder(row: row, col: col, map: activeMap) else {
+            placementError = "Ljestve idu isključivo na zid (klikni na zid)."
+            return false
+        }
+        var state = buildingStates[wall.id] ?? BuildingState()
+        if state.hasLadder {
+            placementError = "Na tom zidu već stoje ljestve."
+            return false
+        }
+        let price = WallClimbRules.ladderPrice
+        if !isMapEditorMode, !canAfford(price) {
+            presentBuildShortage(objectId: Ladder.objectId, price: price)
+            return false
+        }
+        if !isMapEditorMode { pay(price) }
+        state.hasLadder = true
+        buildingStates[wall.id] = state
+        if publishesPlacementLive {
+            placementsVersion += 1
+            objectWillChange.send()
+        }
+        if playSound && playPlacementSound {
+            AudioManager.shared.playSound(named: "place", volume: effectiveSoundsVolume)
+        }
+        people.mapVersion += 1
+        placementDebugLog("SUCCESS ladder on wall id=\(wall.id) row=\(wall.row) col=\(wall.col)")
+        return true
+    }
+
+    /// Niz stepenica od zida do tla (jedna skala po ćeliji).
+    @discardableResult
+    func placeStairsRun(cells: [(Int, Int)], playSound: Bool = true) -> Bool {
+        guard let first = cells.first,
+              let wall = WallClimbRules.adjacentWall(row: first.0, col: first.1, map: activeMap) else {
+            placementError = "Stepenice počinju samo od zida (veliki ili mali)."
+            return false
+        }
+        let total = cells.count
+        let price = Price(stone: total)
+        if !isMapEditorMode, !canAfford(price) {
+            presentBuildShortage(objectId: Steps.objectId, price: price)
+            return false
+        }
+        var placed = 0
+        withPlacementBatch {
+            for (index, cell) in cells.enumerated() {
+                let (row, col) = cell
+                if let reason = buildRuleViolation(objectId: Steps.objectId, row: row, col: col, width: 1, height: 1) {
+                    if placed == 0 { placementError = reason }
+                    break
+                }
+                let owner = isMapEditorMode ? nil : playerSeat?.id
+                guard let p = activeMap.place(
+                    objectId: Steps.objectId,
+                    width: 1,
+                    height: 1,
+                    atRow: row,
+                    col: col,
+                    ownerId: owner,
+                    publish: false
+                ) else {
+                    if placed == 0 {
+                        placementError = "Ne može se staviti stepenice na (\(row), \(col))."
+                    }
+                    break
+                }
+                noteBuildingBorn(p.id)
+                var state = BuildingState()
+                state.climbStepCount = total
+                state.climbStepIndex = index
+                buildingStates[p.id] = state
+                placed += 1
+            }
+        }
+        guard placed > 0 else { return false }
+        if !isMapEditorMode {
+            pay(Price(stone: placed))
+        }
+        people.mapVersion += 1
+        if playSound && playPlacementSound {
+            AudioManager.shared.playSound(named: "place", volume: effectiveSoundsVolume)
+        }
+        placementDebugLog("SUCCESS stairs run count=\(placed) from wall=\(wall.objectId)")
         return true
     }
 
@@ -2199,26 +2687,47 @@ enum MapEditorSlot: String, CaseIterable, Identifiable {
     }
 
     var fileName: String { "map_editor_\(rawValue).json" }
+
+    /// Slot kataloga prema broju početnih pozicija (dvoraca).
+    static func fromStartCount(_ count: Int) -> MapEditorSlot {
+        switch min(GameMap.maxLordStarts, max(1, count)) {
+        case 1: return .solo
+        case 2: return .dual
+        case 3: return .trio
+        case 4: return .quatro
+        case 5: return .five
+        default: return .six
+        }
+    }
 }
 
 extension GameState {
     /// Kreira mapu na pozadinskom threadu (igra ne zastaje), sprema je u Maps/side×side/ i otvori Map Editor. Na main thread pozove completion(success).
-    /// Map Editor se prikazuje samo kad mapa postoji; pričekaj da se sve učita (isLevelReady) prije uređivanja.
-    func createMapAndOpenEditor(name: String, side: Int, completion: @escaping (Bool) -> Void) {
-        MapGenerator.createAndSaveMapAsync(name: name, side: side, slot: .solo) { [weak self] newMap in
+    /// `generation == nil` → prazna mapa od nule; inače proceduralni teren po sliderima.
+    func createMapAndOpenEditor(
+        name: String,
+        side: Int,
+        generation: MapGenerationParams? = nil,
+        completion: @escaping (Bool) -> Void
+    ) {
+        let label = generation == nil ? "Kreiranje prazne mape" : "Generiranje mape"
+        levelLoadingMessage = "\(label)…"
+        let slot = generation?.catalogSlot ?? .solo
+        MapGenerator.createAndSaveMapAsync(name: name, side: side, slot: slot, generation: generation) { [weak self] newMap in
             guard let self = self, let newMap = newMap else { completion(false); return }
             self.gameMap = newMap
-            self.mapEditorCurrentSlot = .solo
+            self.mapEditorCurrentSlot = slot
             self.mapEditorMapName = name.trimmingCharacters(in: .whitespacesAndNewlines)
             self.mapEditorCreatedDate = Date()
             self.mapEditorState = MapEditorState()
             self.bindMapEditorStateChanges()
             self.mapEditorSceneVersion += 1
             self.selectedPlacementObjectId = nil
+            self.syncGameModeKindFromMap()
             self.isShowingMainMenu = false
             self.isMapEditorMode = true
             self.isLevelReady = false
-            self.levelLoadingMessage = "Kreiranje i učitavanje mape (\(newMap.displayDimensionString))…"
+            self.levelLoadingMessage = "Učitavanje mape (\(newMap.displayDimensionString))…"
             self.objectWillChange.send()
             completion(true)
         }
@@ -2298,7 +2807,10 @@ extension GameState {
 
     /// Spremi trenutnu mapu u slot (Maps/200x200/, …) preko MapFileManager. Sprema samo unutar projekta. Vraća (uspjeh, poruka greške za prikaz).
     func saveEditorMap(toSlot slot: MapEditorSlot? = nil) -> (success: Bool, errorMessage: String?) {
-        let targetSlot = slot ?? mapEditorCurrentSlot ?? .solo
+        syncGameModeKindFromMap()
+        let inferredSlot = MapEditorSlot.fromStartCount(gameMap.orderedLordStarts.count)
+        let targetSlot = slot ?? mapEditorCurrentSlot ?? inferredSlot
+        mapEditorCurrentSlot = targetSlot
         let name = mapEditorMapName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return (false, "Unesite naziv mape.") }
         MapStorage.createSizeFoldersIfNeeded()
@@ -2333,6 +2845,7 @@ extension GameState {
         guard saved else { return (false, saveError ?? "Spremanje nije uspjelo.") }
         if let rel = MapStorage.relativePath(rows: gameMap.rows, cols: gameMap.cols, fileName: fileName) {
             let category = MapSizeCategory.from(rows: gameMap.rows, cols: gameMap.cols)
+            let modeTags = GameModeKind.allowed(forLordStartCount: max(1, gameMap.orderedLordStarts.count)).map(\.catalogTag)
             let entry = MapCatalogEntry(
                 path: rel,
                 rows: gameMap.rows,
@@ -2341,7 +2854,7 @@ extension GameState {
                 displayName: name,
                 sizeCategory: category.rawValue,
                 suggestedPlayers: targetSlot.defaultSuggestedPlayers,
-                tags: targetSlot.defaultTags
+                tags: Array(Set(targetSlot.defaultTags + modeTags)).sorted()
             )
             MapCatalog.addOrUpdate(entry: entry)
         }
@@ -2354,10 +2867,11 @@ extension GameState {
         let fileURL = root.appendingPathComponent(entry.path)
         guard let data = MapFileManager.load(from: fileURL) else { return false }
         applyLoadedMapData(data)
-        mapEditorCurrentSlot = MapEditorSlot(rawValue: entry.slot) ?? .solo
+        mapEditorCurrentSlot = MapEditorSlot(rawValue: entry.slot) ?? MapEditorSlot.fromStartCount(gameMap.orderedLordStarts.count)
         mapEditorMapName = data.mapName
         mapEditorCreatedDate = data.createdDate
         mapEditorSceneVersion += 1
+        syncGameModeKindFromMap()
         objectWillChange.send()
         return true
     }
@@ -2947,7 +3461,7 @@ extension GameState {
                     painted.insert(coord)
                     gameMap.setSurface(at: coord, surface, publish: false)
                     gameMap.setDeposit(at: coord, nil)
-                    // Jezero: ista voda kao rijeka, ali prohodno. Močvara / rijeka: neprohodno.
+                    // Rijeka / jezero / močvara: neprohodno za ljude i vojnike.
                     gameMap.setMovementIndex(at: coord, draft.paintedMovementIndex, publish: false)
                     touched.append(coord)
                 }
@@ -3100,11 +3614,12 @@ extension GameState {
     private func paintPad(at coord: MapCoordinate, pad: PadBrush, publish: Bool = true) {
         switch pad {
         case .trava:
-            gameMap.setSurface(at: coord, .tlo, publish: publish)
+            gameMap.setSurface(at: coord, .trava, publish: publish)
             gameMap.setDeposit(at: coord, nil)
         case .plodna:
             gameMap.setSurface(at: coord, .plodna, publish: publish)
         case .kamen:
+            gameMap.setSurface(at: coord, .kamen, publish: publish)
             gameMap.setDeposit(at: coord, .stone)
         case .zeljezo:
             gameMap.setSurface(at: coord, .zeljezo, publish: publish)
@@ -3114,10 +3629,10 @@ extension GameState {
             gameMap.setDeposit(at: coord, nil)
             gameMap.setMovementIndex(at: coord, 0, publish: publish)
         case .jezero:
-            // Isto kao voda vizualno, ali prohodno (za razliku od močvare).
+            // Isto kao voda vizualno; neprohodno kao rijeka i more.
             gameMap.setSurface(at: coord, .voda, publish: false)
             gameMap.setDeposit(at: coord, nil)
-            gameMap.setMovementIndex(at: coord, 1, publish: publish)
+            gameMap.setMovementIndex(at: coord, 0, publish: publish)
         case .more:
             gameMap.setSurface(at: coord, .more, publish: publish)
             gameMap.setDeposit(at: coord, nil)
@@ -3134,7 +3649,7 @@ extension GameState {
         case .obrisi:
             gameMap.setDeposit(at: coord, nil)
             if let surface = gameMap.cell(row: coord.row, col: coord.col)?.povrsina,
-               surface == .plodna || surface == .zeljezo || surface == .voda || surface == .pustinja || surface == .mocvara || surface == .more {
+               surface == .plodna || surface == .trava || surface == .zeljezo || surface == .voda || surface == .pustinja || surface == .mocvara || surface == .more {
                 gameMap.setSurface(at: coord, .tlo, publish: publish)
             }
         }

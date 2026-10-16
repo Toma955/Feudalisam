@@ -91,4 +91,9 @@ enum SpecialistType: String, Codable, CaseIterable, Identifiable {
             return "Treba Akademija."
         }
     }
+
+    /// AI profil (model) vezan uz akademsku ulogu; nil za rudara / inženjera.
+    var academyAIProfileId: String? {
+        AcademyAIRoster.profileId(for: self)
+    }
 }

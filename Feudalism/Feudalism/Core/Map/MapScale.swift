@@ -106,7 +106,14 @@ enum MapGenerator {
     }
 
     /// Kreira mapu na pozadinskom threadu (igra ne zastaje), sprema u file, na main thread pozove completion s GameMap ili nil.
-    static func createAndSaveMapAsync(name: String, side: Int, slot: MapEditorSlot = .solo, completion: @escaping (GameMap?) -> Void) {
+    /// `generation == nil` → prazna mapa (samo tlo). Inače proceduralni teren po sliderima.
+    static func createAndSaveMapAsync(
+        name: String,
+        side: Int,
+        slot: MapEditorSlot = .solo,
+        generation: MapGenerationParams? = nil,
+        completion: @escaping (GameMap?) -> Void
+    ) {
         guard MapScale.isValidMapSide(side) else { DispatchQueue.main.async { completion(nil) }; return }
         let nameTrimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !nameTrimmed.isEmpty else { DispatchQueue.main.async { completion(nil) }; return }
@@ -114,24 +121,37 @@ enum MapGenerator {
         DispatchQueue.global(qos: .userInitiated).async {
             let rows = MapCreationRules.rows(forPresetSide: side)
             let cols = MapCreationRules.cols(forPresetSide: side)
-            let cells = GameMap.makeGrid(rows: rows, cols: cols)
-            let vertexHeights = GameMap.makeInitialVertexHeights(rows: rows, cols: cols)
+            let cells: [String: MapCell]
+            let vertexHeights: [String: CGFloat]
+            if let generation {
+                let generated = MapTerrainGenerator.generate(rows: rows, cols: cols, params: generation)
+                cells = generated.cells
+                vertexHeights = generated.vertexHeights
+            } else {
+                cells = GameMap.makeGrid(rows: rows, cols: cols)
+                vertexHeights = GameMap.makeInitialVertexHeights(rows: rows, cols: cols)
+            }
             let gameMap = GameMap(rows: rows, cols: cols, cells: cells, vertexHeights: vertexHeights)
+            if let generation {
+                MapTerrainGenerator.applyDecorations(to: gameMap, params: generation)
+            }
+            let catalogSlot = generation?.catalogSlot ?? slot
             let underground = GameMap.makeFilledUnderground(rows: rows, cols: cols)
             let vertexHeightsDouble = Dictionary(uniqueKeysWithValues: vertexHeights.map { ($0.key, Double($0.value)) })
             let data = MapEditorSaveData(
                 mapName: nameTrimmed,
                 rows: rows,
                 cols: cols,
-                placements: [],
+                placements: gameMap.placements,
                 cells: cells,
                 createdDate: Date(),
                 originOffsetX: 0,
                 originOffsetZ: 0,
                 vertexHeights: vertexHeightsDouble,
+                lordStarts: MapEditorSaveData.encodeLordStarts(gameMap.lordStarts),
                 undergroundVertexHeights: MapEditorSaveData.encodeHeights(underground.vertexHeights)
             )
-            let fileName = MapStorage.fileName(forMapName: nameTrimmed, slotFallback: slot)
+            let fileName = MapStorage.fileName(forMapName: nameTrimmed, slotFallback: catalogSlot)
             guard let fileURL = MapStorage.fileURL(side: side, fileName: fileName) else {
                 DispatchQueue.main.async { completion(nil) }
                 return
@@ -143,15 +163,17 @@ enum MapGenerator {
                 DispatchQueue.main.async {
                     if saved, let rel = MapStorage.relativePath(side: side, fileName: fileName) {
                         let category = MapSizeCategory.from(rows: rows, cols: cols)
+                        let startCount = max(1, gameMap.orderedLordStarts.count)
+                        let modeTags = GameModeKind.allowed(forLordStartCount: startCount).map(\.catalogTag)
                         let entry = MapCatalogEntry(
                             path: rel,
                             rows: rows,
                             cols: cols,
-                            slot: slot.rawValue,
+                            slot: catalogSlot.rawValue,
                             displayName: nameTrimmed,
                             sizeCategory: category.rawValue,
-                            suggestedPlayers: slot.defaultSuggestedPlayers,
-                            tags: slot.defaultTags
+                            suggestedPlayers: catalogSlot.defaultSuggestedPlayers,
+                            tags: Array(Set(catalogSlot.defaultTags + modeTags)).sorted()
                         )
                         MapCatalog.addOrUpdate(entry: entry)
                     }

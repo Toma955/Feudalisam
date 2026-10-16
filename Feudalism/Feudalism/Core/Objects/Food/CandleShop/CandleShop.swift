@@ -2,7 +2,7 @@
 //  CandleShop.swift
 //  Feudalism
 //
-//  Svijećarnica: vosak → svijeća. Svijeća pali hodnike i radionice.
+//  Stroj za vosak: med → vosak. Svijeće se rade na farmi cvijeća od voska.
 //
 
 import Foundation
@@ -11,11 +11,11 @@ import AppKit
 
 enum CandleShop: PlaceableSceneKitObject {
     static let objectId = "object_candle_shop"
-    static let displayCode = "S"
+    static let displayCode = "V"
 
     static var gameObject: GameObject {
         let d = ObjectDimensions.candleShop
-        return GameObject(id: objectId, name: "Svijećarnica", category: .hrana, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
+        return GameObject(id: objectId, name: "Stroj za vosak", category: .hrana, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
 
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? {

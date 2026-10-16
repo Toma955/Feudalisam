@@ -96,6 +96,7 @@ enum ObjectBehaviorRegistry {
             HugeWall.objectId,
             SmallWall.objectId,
             Steps.objectId,
+            Ladder.objectId,
             Market.objectId,
             Castle.objectId,
             Well.objectId,
@@ -189,6 +190,8 @@ enum ObjectBehaviorRegistry {
             return .standard(healthLevels: 6, hpPerLevel: 6, isFlammable: true, fireDamagePerTick: 2, buildCost: .zero)
         case Steps.objectId:
             return .standard(healthLevels: 5, hpPerLevel: 8, isFlammable: true, fireDamagePerTick: 1, buildCost: .zero)
+        case Ladder.objectId:
+            return .standard(healthLevels: 3, hpPerLevel: 6, isFlammable: true, fireDamagePerTick: 3, buildCost: .zero)
         case Market.objectId:
             return .standard(healthLevels: 5, hpPerLevel: 10, isFlammable: true, fireDamagePerTick: 2, buildCost: .zero)
         case Castle.objectId:
@@ -204,7 +207,8 @@ enum ObjectBehaviorRegistry {
         case House.objectId:
             return .standard(healthLevels: 6, hpPerLevel: 10, isFlammable: true, fireDamagePerTick: 2, buildCost: .zero)
         case Hotel.objectId:
-            return .withProductionAndConsumption(healthLevels: 5, hpPerLevel: 10, isFlammable: true, fireDamagePerTick: 2, buildCost: .zero, productionPerTick: ResourceAmountPerTick(gold: 1), consumptionPerTick: ResourceAmountPerTick(beer: 1), craftDurationTicks: 1)
+            // Piće (pivo / vino) → zlato preko WorkCycle (kao krčma).
+            return .standard(healthLevels: 5, hpPerLevel: 10, isFlammable: true, fireDamagePerTick: 2, buildCost: .zero)
         case Farm.objectId, Vegetables.objectId, Grapes.objectId, Spices.objectId, Flower.objectId, AppleOrchard.objectId:
             return .standard(healthLevels: 5, hpPerLevel: 8, isFlammable: true, fireDamagePerTick: 3, buildCost: .zero)
         case Chicken.objectId, Pig.objectId, Cow.objectId, Sheep.objectId, Hive.objectId:
@@ -228,7 +232,8 @@ enum ObjectBehaviorRegistry {
         case WineCellar.objectId:
             return .standard(healthLevels: 3, hpPerLevel: 8, isFlammable: true, fireDamagePerTick: 2, buildCost: .zero)
         case Tavern.objectId:
-            return .withProductionAndConsumption(healthLevels: 4, hpPerLevel: 8, isFlammable: true, fireDamagePerTick: 3, buildCost: .zero, productionPerTick: ResourceAmountPerTick(gold: 1), consumptionPerTick: ResourceAmountPerTick(beer: 1), craftDurationTicks: 1)
+            // Piće (pivo / vino) → zlato preko WorkCycle.
+            return .standard(healthLevels: 4, hpPerLevel: 8, isFlammable: true, fireDamagePerTick: 3, buildCost: .zero)
         case Smocnica.objectId:
             return .standard(healthLevels: 4, hpPerLevel: 8, isFlammable: true, fireDamagePerTick: 3, buildCost: .zero)
         case Canteen.objectId:

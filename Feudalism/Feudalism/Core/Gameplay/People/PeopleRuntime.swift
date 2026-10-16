@@ -88,9 +88,14 @@ final class PeopleRuntime {
             if people[i].pathTarget != target || people[i].pathVersion != mapVersion {
                 let start = PathPoint(row: people[i].row, col: people[i].col, layer: people[i].layer)
                 let routed = findPath?(people[i], start, target)
-                let path = (routed?.isEmpty == false) ? routed! : [target]
-                people[i].waypoints = path
-                people[i].pathBlocked = false
+                if let routed, !routed.isEmpty {
+                    people[i].waypoints = routed
+                    people[i].pathBlocked = false
+                } else {
+                    // Nema puta (npr. preko rijeke/mora) — ne idi ravno kroz vodu.
+                    people[i].waypoints = nil
+                    people[i].pathBlocked = true
+                }
                 people[i].pathTarget = target
                 people[i].pathVersion = mapVersion
             }

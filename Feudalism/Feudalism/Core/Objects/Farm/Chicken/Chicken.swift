@@ -19,7 +19,7 @@ enum Chicken: PlaceableSceneKitObject {
     }
 
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? {
-        FarmYard.makeNode(name: "chicken", field: NSColor(red: 0.9, green: 0.75, blue: 0.4, alpha: 1))
+        LivestockBarn.makeNode(objectId: objectId, asYard: true)
     }
 
     static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool { true }

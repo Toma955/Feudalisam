@@ -170,6 +170,10 @@ struct PlantsButtonExpandedView: View {
     }
 
     private func select(_ objectId: String) {
+        if gameState.isSoloTrainingShowingCorrect {
+            gameState.completeSoloTrainingShow(objectId: objectId)
+            return
+        }
         gameState.selectedPlacementObjectId = objectId
     }
 }

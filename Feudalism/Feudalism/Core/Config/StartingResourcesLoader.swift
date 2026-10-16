@@ -3,12 +3,12 @@
 //  Feudalism
 //
 //  Odvojen mehanizam: čita koliko resursa tko dobiva pri kreiranju igre iz datoteke (starting_resources.json).
-//  Pri kreiranju igre GameState ili SoloSetup dobiva informacije odavde; datoteka je izvor istine za početne resurse.
+//  Solo ima fiksni basic paket; panel Resursi može ga samo za tu partiju povećati ili smanjiti.
 //
 
 import Foundation
 
-/// Jedan set početnih resursa (zlato, drvo, metal, kamen, kruh, hmelj, sijeno) za profil (npr. solo ili realm).
+/// Jedan set početnih resursa za profil (npr. solo).
 struct StartingResources: Equatable {
     var gold: Int
     var wood: Int
@@ -17,8 +17,33 @@ struct StartingResources: Equatable {
     var food: Int
     var hop: Int
     var hay: Int
+    var apple: Int
 
-    static let zero = StartingResources(gold: 0, wood: 0, iron: 0, stone: 0, food: 0, hop: 0, hay: 0)
+    static let zero = StartingResources(gold: 0, wood: 0, iron: 0, stone: 0, food: 0, hop: 0, hay: 0, apple: 0)
+
+    /// Solo: uvijek na svakoj mapi, dok igrač u Resursima ne promijeni za tu partiju.
+    static let soloBasic = StartingResources(
+        gold: 100,
+        wood: 100,
+        iron: 0,
+        stone: 50,
+        food: 0,
+        hop: 0,
+        hay: 0,
+        apple: 100
+    )
+
+    /// Solo: bogatiji paket.
+    static let soloRich = StartingResources(
+        gold: 500,
+        wood: 400,
+        iron: 200,
+        stone: 300,
+        food: 150,
+        hop: 80,
+        hay: 80,
+        apple: 250
+    )
 }
 
 /// Učitava starting_resources.json iz bundlea. Profili: "solo", kasnije npr. "realm_1", "default".
@@ -36,25 +61,28 @@ enum StartingResourcesLoader {
             var food: Int?
             var hop: Int?
             var hay: Int?
+            var apple: Int?
         }
     }
 
-    /// Vrati početne resurse za dani profil. Ako datoteka ne postoji ili profil nije pronađen, vraća zero.
+    /// Vrati početne resurse za dani profil. Solo: basic paket (JSON može nadjačati, inače `soloBasic`).
     static func startingResources(for profile: String = "solo") -> StartingResources {
-        guard let data = loadData() else { return .zero }
-        let decoder = JSONDecoder()
-        guard let file = try? decoder.decode(FileShape.self, from: data) else { return .zero }
         switch profile {
         case "solo":
-            guard let s = file.solo else { return .zero }
+            guard let data = loadData(),
+                  let file = try? JSONDecoder().decode(FileShape.self, from: data),
+                  let s = file.solo else {
+                return .soloBasic
+            }
             return StartingResources(
-                gold: max(0, s.gold ?? 0),
-                wood: max(0, s.wood ?? 0),
-                iron: max(0, s.iron ?? 0),
-                stone: max(0, s.stone ?? 0),
-                food: max(0, s.food ?? 0),
-                hop: max(0, s.hop ?? 0),
-                hay: max(0, s.hay ?? 0)
+                gold: max(0, s.gold ?? StartingResources.soloBasic.gold),
+                wood: max(0, s.wood ?? StartingResources.soloBasic.wood),
+                iron: max(0, s.iron ?? StartingResources.soloBasic.iron),
+                stone: max(0, s.stone ?? StartingResources.soloBasic.stone),
+                food: max(0, s.food ?? StartingResources.soloBasic.food),
+                hop: max(0, s.hop ?? StartingResources.soloBasic.hop),
+                hay: max(0, s.hay ?? StartingResources.soloBasic.hay),
+                apple: max(0, s.apple ?? StartingResources.soloBasic.apple)
             )
         default:
             return .zero

@@ -2,7 +2,7 @@
 //  ComputerLordAI.swift
 //  Feudalism
 //
-//  Inferenca: težine politike + heuristika. Snapshot učitava mape zasebnim pozivima.
+//  Inferenca: samo politika (težine + rječnik akcija). Nema hardkodiranog reda gradnje.
 //
 
 import Foundation
@@ -32,7 +32,9 @@ final class ComputerLordAI {
         _ = proposeMove(in: gameState)
     }
 
-    /// Predloži potez: politika (ako ima težine) bira akciju; inače heuristika.
+    /// Predloži potez isključivo iz AI politike (logits).
+    /// Eksperiment: temperature + Gumbel — AI sam isprobava akcije (istraživanje), ne hardkod.
+    /// Ako nema mjesta za gradnju, ide na sljedeći kandidat — fizika mape, ne strategija.
     func proposeMove(in gameState: GameState) -> (thought: String, move: AILordOrderedMove?) {
         _ = GameSituationSnapshot.from(gameState: gameState, actingRealmId: realmId, maps: .routine)
 
@@ -41,148 +43,163 @@ final class ComputerLordAI {
         }) else {
             return ("nema sjedišta.", nil)
         }
+        guard let profile else {
+            return ("nema AI profila.", .wait())
+        }
+
         let nearRow = Int(seat.castleRow.rounded())
         let nearCol = Int(seat.castleCol.rounded())
-        let own = gameState.mapLogic.allPlacements
-            .map(\.placement)
-            .filter { gameState.owner(of: $0) == seat.id }
-        let ids = own.map { $0.objectId.lowercased() }
-        func has(_ piece: String) -> Bool { ids.contains { $0.contains(piece) } }
-
-        let stateFeatures = AILordStateEncoder.encode(from: gameState)
         let store = AILordProfileStore.shared
         let vocabulary = store.notebook.vocabulary
 
-        if let profile, let weights = store.weights(for: profile) {
-            let logits = weights.forward(stateFeatures: stateFeatures).logits
-            if let pick = rankedBuildOrWait(
-                logits: logits,
-                vocabulary: vocabulary,
-                has: has,
-                style: profile.fightingStyle
-            ) {
-                if pick.actionId == "action:wait" {
-                    return ("politika: čeka (naučeno).", .wait())
-                }
-                if pick.actionId.hasPrefix("action:build:") {
-                    let objectId = String(pick.actionId.dropFirst("action:build:".count))
-                    if let spot = gameState.findAIBuildSpot(objectId: objectId, nearRow: nearRow, nearCol: nearCol) {
-                        let name = ObjectCatalog.shared.object(id: objectId)?.name ?? objectId
-                        return ("politika: gradi \(name).", .build(objectId, row: spot.row, col: spot.col))
-                    }
-                }
-            }
+        guard let weights = store.weights(for: profile) else {
+            return ("AI: nema težina.", .wait())
         }
 
-        return heuristicMove(has: has, nearRow: nearRow, nearCol: nearCol, gameState: gameState)
-    }
+        let exploring = gameState.isExperimentMatchActive
+        let stateFeatures = AILordStateEncoder.encode(from: gameState)
+        let logits = weights.forward(stateFeatures: stateFeatures).logits
+        let ranked = exploring
+            ? exploreRankedActions(logits: logits, vocabulary: vocabulary, temperature: 1.25)
+            : rankedActions(logits: logits, vocabulary: vocabulary)
+        let tag = exploring ? "AI (istražuje)" : "AI"
 
-    private func rankedBuildOrWait(
-        logits: [Float],
-        vocabulary: AILordVocabulary,
-        has: (String) -> Bool,
-        style: AIFightingStyle
-    ) -> (actionId: String, score: Float)? {
-        var candidates: [(String, Float)] = []
-        for (index, actionId) in vocabulary.actions.enumerated() {
-            guard index < logits.count else { continue }
+        for (actionId, score) in ranked {
             if actionId == "action:wait" {
-                candidates.append((actionId, logits[index]))
+                return ("\(tag): čeka.", .wait())
+            }
+            if actionId.hasPrefix("action:build:") {
+                let objectId = String(actionId.dropFirst("action:build:".count))
+                if let spot = gameState.findAIBuildSpot(objectId: objectId, nearRow: nearRow, nearCol: nearCol) {
+                    let name = ObjectCatalog.shared.object(id: objectId)?.name ?? objectId
+                    return ("\(tag): gradi \(name).", .build(objectId, row: spot.row, col: spot.col))
+                }
                 continue
             }
-            guard actionId.hasPrefix("action:build:") else { continue }
-            let objectId = String(actionId.dropFirst("action:build:".count)).lowercased()
-            if objectId.contains("house"), has("house") { continue }
-            if (objectId.contains("farm") || objectId.contains("apple") || objectId.contains("corn")),
-               has("farm") || has("corn") || has("apple") { continue }
-            if objectId.contains("smocnica") || objectId.contains("food"), has("smocnica") || has("food") { continue }
-            if objectId.contains("lager"), has("lager") { continue }
-            if objectId.contains("training"), has("training") { continue }
-            if objectId.contains("market"), style != .economic, style != .balanced { continue }
-            candidates.append((actionId, logits[index]))
+            _ = score
         }
-        return candidates.max(by: { $0.1 < $1.1 }).map { ($0.0, $0.1) }
+
+        return ("\(tag): nema izvedivog poteza.", .wait())
     }
 
-    private func heuristicMove(
-        has: (String) -> Bool,
-        nearRow: Int,
-        nearCol: Int,
-        gameState: GameState
-    ) -> (thought: String, move: AILordOrderedMove?) {
-        let style = profile?.fightingStyle ?? .balanced
-        func buildSpot(_ objectId: String, thought: String) -> (String, AILordOrderedMove?) {
-            if let spot = gameState.findAIBuildSpot(objectId: objectId, nearRow: nearRow, nearCol: nearCol) {
-                return (thought, .build(objectId, row: spot.row, col: spot.col))
-            }
-            return (thought + " Nema slobodnog mjesta.", nil)
+    /// Pohlepno: najviši logit prvi.
+    private func rankedActions(
+        logits: [Float],
+        vocabulary: AILordVocabulary
+    ) -> [(actionId: String, score: Float)] {
+        var out: [(String, Float)] = []
+        for (index, actionId) in vocabulary.actions.enumerated() {
+            guard index < logits.count else { continue }
+            out.append((actionId, logits[index]))
         }
-        if !has("house") {
-            return buildSpot(House.objectId, thought: "heuristika: gradi kuću.")
+        return out.sorted { $0.1 > $1.1 }
+    }
+
+    /// Istraživanje: Gumbel-max na logitima / temperature → redoslijed koji AI „baca kockice“,
+    /// i dalje proporcionalno politici (jače akcije češće, slabije ponekad).
+    private func exploreRankedActions(
+        logits: [Float],
+        vocabulary: AILordVocabulary,
+        temperature: Float
+    ) -> [(actionId: String, score: Float)] {
+        let t = max(0.35, temperature)
+        var out: [(String, Float)] = []
+        for (index, actionId) in vocabulary.actions.enumerated() {
+            guard index < logits.count else { continue }
+            let u = Float.random(in: 1e-6..<1)
+            let gumbel = -log(-log(u))
+            let score = logits[index] / t + gumbel
+            out.append((actionId, score))
         }
-        if !has("farm") && !has("corn") && !has("apple") && (style == .economic || style == .balanced) {
-            return buildSpot(Farm.objectId, thought: "heuristika: gradi farmu.")
-        }
-        if !has("smocnica") && !has("food") {
-            return buildSpot(Smocnica.objectId, thought: "heuristika: gradi smočnicu.")
-        }
-        if !has("training") && (style == .aggressive || style == .raider) {
-            return buildSpot(Training.objectId, thought: "heuristika: gradi trening.")
-        }
-        if !has("lager") {
-            return buildSpot(Lager.objectId, thought: "heuristika: gradi skladište.")
-        }
-        if !has("market") && style == .economic {
-            return buildSpot(Market.objectId, thought: "heuristika: gradi tržnicu.")
-        }
-        return ("heuristika: čeka.", .wait())
+        return out.sorted { $0.1 > $1.1 }
     }
 }
 
 extension GameState {
+    /// Lord razmišlja po svom ritmu; potez izvršava samo kad odluči da treba (ne na fiksni sat).
     func tickAILords() {
-        guard aiEnabled, recordThisMatch else { return }
+        guard aiEnabled else { return }
+        if isSoloTrainingActive, soloTrainingPending != nil || isSoloTrainingShowingCorrect { return }
         let lords = computerLords.filter { !$0.isDefeated }
-        guard lords.count >= 2, currentTurn > 0, currentTurn % 12 == 0 else { return }
-        let lord = lords[(currentTurn / 12) % lords.count]
-        let decision = ComputerLordAI(realmId: lord.id, profileId: lord.aiProfileId).proposeMove(in: self)
-        var text = decision.thought
-        var row = 0
-        var col = 0
-        if let seat = realmSeats.seats.first(where: { $0.id == lord.id || $0.realmIds.contains(lord.id) }) {
-            row = Int(seat.castleRow.rounded())
-            col = Int(seat.castleCol.rounded())
+        guard !lords.isEmpty, currentTurn > 0 else { return }
+        let gap = max(1, Int((aiThinkIntervalSeconds * Double(matchTicksPerSecond)).rounded()))
+        for lord in lords {
+            let due = aiNextThinkTurn[lord.id] ?? 1
+            guard currentTurn >= due else { continue }
+            aiNextThinkTurn[lord.id] = currentTurn + gap
+
+            let stateFeatures = AILordStateEncoder.encode(from: self)
+            let decision = ComputerLordAI(realmId: lord.id, profileId: lord.aiProfileId).proposeMove(in: self)
+            var text = decision.thought
+            var row = 0
+            var col = 0
+            if let seat = realmSeats.seats.first(where: { $0.id == lord.id || $0.realmIds.contains(lord.id) }) {
+                row = Int(seat.castleRow.rounded())
+                col = Int(seat.castleCol.rounded())
+            }
+
+            let move = decision.move
+            let wantsAction = move.map { $0.actionId != "action:wait" } ?? false
+            var actionId = move?.actionId ?? "action:wait"
+
+            if wantsAction, let move {
+                let checkpoint = isSoloTrainingActive ? captureTrainingCheckpoint() : nil
+                let result = executeAIMove(move, forRealmId: lord.id)
+                text += " \(result.message)"
+                if let r = result.row { row = r }
+                if let c = result.col { col = c }
+                actionId = move.actionId
+
+                if isSoloTrainingActive, let checkpoint, let profileId = lord.aiProfileId ?? sandboxPersonaLordId {
+                    soloTrainingPending = SoloTrainingPending(
+                        lordId: lord.id,
+                        profileId: profileId,
+                        lordName: lord.name,
+                        thought: text,
+                        actionId: actionId,
+                        stateFeatures: stateFeatures,
+                        checkpoint: checkpoint
+                    )
+                    pauseGame()
+                    break
+                }
+            } else {
+                text += " Napravio: čeka."
+                actionId = "action:wait"
+            }
+
+            if recordThisMatch || MatchHistoryStore.shared.isRecording {
+                MatchHistoryStore.shared.noteThought(
+                    from: self,
+                    lord: lord.name,
+                    text: text,
+                    row: row,
+                    col: col,
+                    actionId: actionId
+                )
+            }
         }
-        var actionId: String?
-        if let move = decision.move {
-            actionId = move.actionId
-            let result = executeAIMove(move, forRealmId: lord.id)
-            text += " \(result.message)"
-            if let r = result.row { row = r }
-            if let c = result.col { col = c }
-        } else {
-            text += " Napravio: čeka."
-            actionId = "action:wait"
-        }
-        MatchHistoryStore.shared.noteThought(
-            from: self,
-            lord: lord.name,
-            text: text,
-            row: row,
-            col: col,
-            actionId: actionId
-        )
     }
 
     func findAIBuildSpot(objectId: String, nearRow: Int, nearCol: Int) -> (row: Int, col: Int)? {
         let obj = ObjectCatalog.shared.object(id: objectId)
-        let width = max(1, obj?.size.width ?? 1)
-        let height = max(1, obj?.size.height ?? 1)
+        let catalogW = max(1, obj?.size.width ?? 1)
+        let catalogH = max(1, obj?.size.height ?? 1)
         for radius in 3...16 {
             for dr in -radius...radius {
                 for dc in -radius...radius where max(abs(dr), abs(dc)) == radius {
                     let row = nearRow + dr
                     let col = nearCol + dc
+                    guard let size = BuildRules.placementSize(
+                        objectId: objectId,
+                        row: row,
+                        col: col,
+                        map: gameMap,
+                        catalogWidth: catalogW,
+                        catalogHeight: catalogH
+                    ) else { continue }
+                    let width = size.width
+                    let height = size.height
                     guard row >= 1, col >= 1, row + height < gameMap.rows, col + width < gameMap.cols else { continue }
                     guard mapLogic.isFree(.surface, row: row, col: col, width: width, height: height) else { continue }
                     if buildRuleViolation(objectId: objectId, row: row, col: col, width: width, height: height) != nil { continue }

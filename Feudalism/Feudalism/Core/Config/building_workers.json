@@ -1,7 +1,10 @@
 {
-  "_upute": "Koliko radnika treba građevina. zadano = sve što nije navedeno. Kod 2+ s dohvatom/dostavom jedan je kurir (proizvodnja ide dok je barem proizvođač unutra).",
+  "_upute": "Koliko radnika treba građevina. 0 = bez radnika (smočnica, skladište). zadano = radna mjesta koja nisu navedena. Kod 2+ s dohvatom/dostavom jedan je kurir.",
   "zadano": 1,
   "gradevine": {
+    "object_market": 1,
+    "object_smocnica": 0,
+    "object_lager": 0,
     "object_stone": 3,
     "object_iron": 2,
     "object_windmill": 2,

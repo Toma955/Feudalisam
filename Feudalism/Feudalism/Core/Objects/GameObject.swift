@@ -52,18 +52,11 @@ extension ObjectCategory {
                 GameObject(name: "Silos", category: .spremista, width: 2, height: 2)
             ]
         case .resursi:
+            // Prirodni resursi na karti (ne stabla/ukrasi, ne industrijske građevine).
             return [
-                Tree.gameObject,
-                Oak.gameObject,
-                Fir.gameObject,
-                Cypress.gameObject,
-                Palm.gameObject,
                 SmallRock.gameObject,
                 MediumRock.gameObject,
                 LargeRock.gameObject,
-                GameObject(name: "Zlato", category: .resursi),
-                GameObject(name: "Drvo", category: .resursi),
-                GameObject(name: "Kamen", category: .resursi)
             ]
         case .hrana:
             return [
@@ -77,6 +70,7 @@ extension ObjectCategory {
                 Tavern.gameObject,
                 Smocnica.gameObject,
                 Canteen.gameObject,
+                CandleShop.gameObject,
                 GameObject(name: "Pšenica", category: .hrana),
                 GameObject(name: "Povrće", category: .hrana)
             ]
@@ -116,6 +110,7 @@ extension ObjectCategory {
             return [
                 Castle.gameObject,
                 Steps.gameObject,
+                Ladder.gameObject,
                 House.gameObject,
                 Hotel.gameObject,
                 Stable.gameObject,
@@ -159,11 +154,19 @@ extension ObjectCategory {
                 River.gameObject,
                 Well.gameObject,
                 Spring.gameObject,
+            ]
+        case .ukrasi:
+            return [
+                Tree.gameObject,
+                Oak.gameObject,
+                Fir.gameObject,
+                Cypress.gameObject,
+                Palm.gameObject,
+                OrnamentalTree.gameObject,
                 Flag.gameObject,
                 Torch.gameObject,
                 Monument.gameObject,
                 Candle.gameObject,
-                OrnamentalTree.gameObject,
                 Fountain.gameObject,
                 Roof.gameObject,
             ]
@@ -172,8 +175,6 @@ extension ObjectCategory {
                 UndergroundEntrance.gameObject,
                 UndergroundCorridor.gameObject,
                 UndergroundLightOpening.gameObject,
-                Smocnica.gameObject,
-                Lager.gameObject
             ]
         case .ostali:
             return [

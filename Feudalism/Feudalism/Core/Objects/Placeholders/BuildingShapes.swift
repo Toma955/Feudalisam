@@ -519,43 +519,41 @@ enum BuildingShapes {
         let root = named(kind.objectId)
         switch kind {
         case .roundTall:
-            // Visoka uska okrugla — čisti cilindar, bez kockastog postolja.
-            let r: CGFloat = 0.42 * s
-            let h: CGFloat = 8.4 * s
-            k.cylinder(to: root, radius: r, height: h, color: k.stone, at: SCNVector3(0, h * 0.5, 0), segments: 24)
-            k.cylinder(to: root, radius: r * 1.12, height: 0.35 * s, color: k.stoneDark, at: SCNVector3(0, h + 0.1 * s, 0), segments: 24)
-            k.cone(to: root, top: 0, bottom: r * 1.25, height: 1.6 * s, color: k.roofTile, at: SCNVector3(0, h + 0.95 * s, 0))
-            // Urez vrata u plaštu (ne širi bbox previše).
-            k.box(to: root, 0.22 * s, 0.85 * s, 0.05 * s, k.door, at: SCNVector3(0, 0.48 * s, r - 0.01 * s))
+            // Visoka okrugla (tlocrt 4×4) — ravan vrh za 5 vojnika (2-1-2).
+            let r: CGFloat = 1.75 * s
+            let h: CGFloat = 12.0 * s
+            k.cylinder(to: root, radius: r, height: h, color: k.stone, at: SCNVector3(0, h * 0.5, 0), segments: 32)
+            k.cylinder(to: root, radius: r * 1.06, height: 0.36 * s, color: k.stoneDark, at: SCNVector3(0, h + 0.12 * s, 0), segments: 32)
+            addRoundBattlements(to: root, radius: r * 0.92, y: h + 0.24 * s, count: 12, size: 0.32 * s, rise: 0.48 * s)
+            k.box(to: root, 0.55 * s, 1.4 * s, 0.08 * s, k.door, at: SCNVector3(0, 0.75 * s, r - 0.01 * s))
         case .squareSmall:
-            // Niska kvadratna — jasan kvadratni tlocrt, nije kocka.
             let w: CGFloat = 0.95 * s
             let h: CGFloat = 3.6 * s
             k.box(to: root, w, h, w, k.stone, at: SCNVector3(0, h * 0.5, 0))
-            addSquareBattlements(to: root, half: w * 0.5, y: h, size: 0.22 * s, rise: 0.35 * s)
+            k.box(to: root, w * 1.02, 0.12 * s, w * 1.02, k.stoneDark, at: SCNVector3(0, h + 0.04 * s, 0))
+            addSquareBattlements(to: root, half: w * 0.5, y: h + 0.08 * s, size: 0.22 * s, rise: 0.35 * s)
             k.box(to: root, 0.28 * s, 0.75 * s, 0.05 * s, k.door, at: SCNVector3(0, 0.42 * s, w * 0.5 - 0.01 * s))
         case .squareMedium:
             let w: CGFloat = 1.7 * s
             let h: CGFloat = 5.2 * s
             k.box(to: root, w, h, w, k.stone, at: SCNVector3(0, h * 0.5, 0))
-            addSquareBattlements(to: root, half: w * 0.5, y: h, size: 0.28 * s, rise: 0.42 * s)
+            k.box(to: root, w * 1.02, 0.14 * s, w * 1.02, k.stoneDark, at: SCNVector3(0, h + 0.05 * s, 0))
+            addSquareBattlements(to: root, half: w * 0.5, y: h + 0.1 * s, size: 0.28 * s, rise: 0.42 * s)
             k.box(to: root, 0.4 * s, 1.05 * s, 0.06 * s, k.door, at: SCNVector3(0, 0.55 * s, w * 0.5 - 0.01 * s))
         case .squareLarge:
             let w: CGFloat = 2.5 * s
             let h: CGFloat = 6.6 * s
             k.box(to: root, w, h, w, k.stone, at: SCNVector3(0, h * 0.5, 0))
-            addSquareBattlements(to: root, half: w * 0.5, y: h, size: 0.36 * s, rise: 0.5 * s)
-            // Središnji krov iznad dvorišta na vrhu.
-            k.box(to: root, w * 0.55, 0.9 * s, w * 0.55, k.stoneDark, at: SCNVector3(0, h + 0.55 * s, 0))
-            k.roof(to: root, width: w * 0.65, length: w * 0.65, height: 0.85 * s, color: k.roofTile, y: h + 1.0 * s)
+            // Ravan krovni pod (mjesta za vojnike), bez šiljastog krova.
+            k.box(to: root, w * 0.92, 0.16 * s, w * 0.92, k.stoneDark, at: SCNVector3(0, h + 0.06 * s, 0))
+            addSquareBattlements(to: root, half: w * 0.5, y: h + 0.12 * s, size: 0.36 * s, rise: 0.5 * s)
             k.box(to: root, 0.5 * s, 1.25 * s, 0.08 * s, k.door, at: SCNVector3(0, 0.68 * s, w * 0.5 - 0.01 * s))
         case .roundLarge:
-            // Debeli okrugli toranj — puno segmenata da se ne čita kao kocka.
             let r: CGFloat = 1.35 * s
             let h: CGFloat = 7.2 * s
             k.cylinder(to: root, radius: r, height: h, color: k.stone, at: SCNVector3(0, h * 0.5, 0), segments: 28)
-            k.cylinder(to: root, radius: r * 1.08, height: 0.45 * s, color: k.stoneDark, at: SCNVector3(0, h + 0.15 * s, 0), segments: 28)
-            k.cone(to: root, top: 0, bottom: r * 1.2, height: 2.1 * s, color: k.roofTile, at: SCNVector3(0, h + 1.2 * s, 0))
+            k.cylinder(to: root, radius: r * 1.05, height: 0.32 * s, color: k.stoneDark, at: SCNVector3(0, h + 0.1 * s, 0), segments: 28)
+            addRoundBattlements(to: root, radius: r * 0.92, y: h + 0.22 * s, count: 10, size: 0.28 * s, rise: 0.42 * s)
             k.box(to: root, 0.48 * s, 1.3 * s, 0.06 * s, k.door, at: SCNVector3(0, 0.7 * s, r - 0.01 * s))
         }
         return root
@@ -570,6 +568,17 @@ enum BuildingShapes {
         ]
         for p in positions {
             k.box(to: root, size, rise, size, k.stoneDark, at: SCNVector3(p.0, y + rise * 0.5, p.1))
+        }
+    }
+
+    /// Zubci po rubu okrugle kule (ravan vrh).
+    private static func addRoundBattlements(to root: SCNNode, radius: CGFloat, y: CGFloat, count: Int, size: CGFloat, rise: CGFloat) {
+        guard count > 0 else { return }
+        for i in 0..<count {
+            let a = CGFloat(i) / CGFloat(count) * 2 * .pi
+            let x = cos(a) * radius
+            let z = sin(a) * radius
+            k.box(to: root, size, rise, size, k.stoneDark, at: SCNVector3(x, y + rise * 0.5, z))
         }
     }
 

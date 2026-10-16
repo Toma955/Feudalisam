@@ -23,6 +23,7 @@ enum ContextualHelpID: String, CaseIterable, Identifiable {
     case aboutInfo
     case aboutHowTo
     case aboutElements
+    case aboutCatalogs
 
     var id: String { rawValue }
 

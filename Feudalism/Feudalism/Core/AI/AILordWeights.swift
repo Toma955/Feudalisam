@@ -77,6 +77,17 @@ struct AILordWeights: Codable, Equatable {
 
     var parameterCount: Int { blocks.reduce(0) { $0 + $1.values.count } }
 
+    /// Kopija težina pod novim levelId (trening u slobodni jezik, temelj ostaje).
+    func copied(to newLevelId: String) -> AILordWeights {
+        AILordWeights(
+            levelId: newLevelId,
+            seed: seed,
+            vocabularySize: vocabularySize,
+            actionCount: actionCount,
+            blocks: blocks
+        )
+    }
+
     func block(_ name: String) -> AILordParameterBlock? {
         blocks.first { $0.name == name }
     }
@@ -128,6 +139,28 @@ struct AILordWeights: Codable, Equatable {
         return AILordWeights(levelId: levelId, seed: seed, vocabularySize: v, actionCount: a, blocks: blocks)
     }
 
+    /// Prazna matrica (nule) — Akademija i novi modeli prije učenja.
+    static func empty(levelId: String, vocabulary: AILordVocabulary) -> AILordWeights {
+        let seed = stableSeed("empty." + levelId)
+        let v = vocabulary.tokens.count
+        let a = vocabulary.actions.count
+        let e = embeddingDim, f = stateFeatures, h = hiddenSize
+
+        func zeros(_ name: String, _ rows: Int, _ cols: Int) -> AILordParameterBlock {
+            AILordParameterBlock(name: name, rows: rows, cols: cols, values: [Float](repeating: 0, count: rows * cols))
+        }
+
+        let blocks = [
+            zeros("embedding", v, e),
+            zeros("state_in", f + e, h), zeros("state_in.bias", 1, h),
+            zeros("hidden", h, h), zeros("hidden.bias", 1, h),
+            zeros("policy", h, a), zeros("policy.bias", 1, a),
+            zeros("value", h, 1), zeros("value.bias", 1, 1),
+            AILordParameterBlock(name: "traits", rows: 1, cols: traitNames.count, values: [Float](repeating: 0, count: traitNames.count))
+        ]
+        return AILordWeights(levelId: levelId, seed: seed, vocabularySize: v, actionCount: a, blocks: blocks)
+    }
+
     /// FNV-1a: isti id daje isti broj na svakom pokretanju (Hasher se mijenja).
     private static func stableSeed(_ text: String) -> UInt64 {
         var hash: UInt64 = 0xcbf29ce484222325
@@ -139,7 +172,7 @@ struct AILordWeights: Codable, Equatable {
     }
 }
 
-struct SplitMix64 {
+struct SplitMix64: RandomNumberGenerator {
     private var state: UInt64
 
     init(seed: UInt64) { state = seed }
@@ -179,10 +212,13 @@ enum AILordWeightsStore {
         try? data.write(to: url, options: .atomic)
     }
 
-    /// Učitaj level; ako ga nema ili rječnik više ne odgovara, složi nove slučajne brojeve.
-    static func loadOrCreate(levelId: String, vocabulary: AILordVocabulary) -> AILordWeights {
+    /// Učitaj level; ako ga nema ili rječnik više ne odgovara, složi nove brojeve.
+    /// `emptyIfMissing` = Akademija (prazna matrica); inače slučajni početak.
+    static func loadOrCreate(levelId: String, vocabulary: AILordVocabulary, emptyIfMissing: Bool = false) -> AILordWeights {
         if let saved = load(levelId: levelId), saved.fits(vocabulary) { return saved }
-        let fresh = AILordWeights.random(levelId: levelId, vocabulary: vocabulary)
+        let fresh = emptyIfMissing
+            ? AILordWeights.empty(levelId: levelId, vocabulary: vocabulary)
+            : AILordWeights.random(levelId: levelId, vocabulary: vocabulary)
         save(fresh)
         return fresh
     }

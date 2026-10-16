@@ -70,6 +70,18 @@ final class GameMap: ObservableObject {
         self.vertexHeights = vertexHeights
     }
 
+    /// Neovisna kopija mape (ćelije, visine, objekti, startovi). Za sandbox start da se katalog ne mutira u igri.
+    func duplicated() -> GameMap {
+        let copy = GameMap(rows: rows, cols: cols, cells: cells, vertexHeights: vertexHeights)
+        copy.replacePlacements(placements)
+        copy.replaceVertexOffsets(vertexOffsets)
+        copy.replaceLordStarts(lordStarts)
+        copy.originOffsetX = originOffsetX
+        copy.originOffsetZ = originOffsetZ
+        copy.setSeaPolygons(seaPolygons)
+        return copy
+    }
+
     /// Svaka ćelija ima 4 točke (vrha); ne može se kreirati ćelija bez tih točaka. Inicijalizira sve vrhove mreže s elevacijom 0.
     /// Poziva se na pozadinskom threadu pri kreiranju mape.
     static func makeInitialVertexHeights(rows: Int, cols: Int, fill: CGFloat = 0) -> [String: CGFloat] {
@@ -203,7 +215,13 @@ final class GameMap: ObservableObject {
     }
 
     /// Podzemna ćelija: visina 10 (potpuno puno) + površina (more/rijeka/tlo). Kutovi na istoj visini.
-    func setUndergroundFill(at coordinate: MapCoordinate, surface: PovrsinaType, fillHeight: CGFloat = UndergroundTerrain.filledHeight) {
+    /// `publish: false` za batch (npr. sync 200×200 pri Pokreni) — inače stotine tisuća objectWillChange zaključaju UI.
+    func setUndergroundFill(
+        at coordinate: MapCoordinate,
+        surface: PovrsinaType,
+        fillHeight: CGFloat = UndergroundTerrain.filledHeight,
+        publish: Bool = true
+    ) {
         guard isValid(coordinate), var cell = cells[coordinate.cellId] else { return }
         let h = TerrainHeight.clamp(fillHeight)
         cell.applySurface(surface)
@@ -211,10 +229,10 @@ final class GameMap: ObservableObject {
         cells[coordinate.cellId] = cell
         for dr in 0...1 {
             for dc in 0...1 {
-                setVertexHeight(vertexRow: coordinate.row + dr, vertexCol: coordinate.col + dc, h)
+                setVertexHeight(vertexRow: coordinate.row + dr, vertexCol: coordinate.col + dc, h, publish: false)
             }
         }
-        objectWillChange.send()
+        if publish { objectWillChange.send() }
     }
 
     /// Ručno dozvoli ili zabrani gradnju na ćeliji.
@@ -235,11 +253,11 @@ final class GameMap: ObservableObject {
     }
 
     /// Naslaga na ćeliji (kamen, željezo) ili nil.
-    func setDeposit(at coordinate: MapCoordinate, _ deposit: ResourceType?) {
+    func setDeposit(at coordinate: MapCoordinate, _ deposit: ResourceType?, publish: Bool = true) {
         guard isValid(coordinate), var cell = cells[coordinate.cellId] else { return }
         cell.resource = deposit
         cells[coordinate.cellId] = cell
-        objectWillChange.send()
+        if publish { objectWillChange.send() }
     }
 
     /// Ima li područje naslagu danog resursa (barem jedna ćelija).
@@ -327,10 +345,10 @@ final class GameMap: ObservableObject {
     }
 
     /// Postavi visinu samo na tom vrhu (sjecištu). Map Editor – alat za točku. Ograničeno na -5 … +100 m.
-    func setVertexHeight(vertexRow: Int, vertexCol: Int, _ value: CGFloat) {
+    func setVertexHeight(vertexRow: Int, vertexCol: Int, _ value: CGFloat, publish: Bool = true) {
         guard isValidVertex(vertexRow: vertexRow, vertexCol: vertexCol) else { return }
         vertexHeights["\(vertexRow)_\(vertexCol)"] = TerrainHeight.clamp(value)
-        objectWillChange.send()
+        if publish { objectWillChange.send() }
     }
 
     /// Pomak kutova u ravnini (key "row_col"; x = stupac, y = red, u metrima). Prazno = pravilna mreža.
@@ -423,12 +441,30 @@ final class GameMap: ObservableObject {
     }
 
     /// Postavi objekt (objectId iz kataloga) veličine width×height na (row, col). Vraća placement ili nil ako nije moguće.
+    /// `publish: false` — za batch (zidna linija) da SwiftUI ne refresh-a usred petlje.
     @discardableResult
-    func place(objectId: String, width: Int, height: Int, atRow row: Int, col: Int, ownerId: String? = nil) -> Placement? {
+    func place(
+        objectId: String,
+        width: Int,
+        height: Int,
+        atRow row: Int,
+        col: Int,
+        ownerId: String? = nil,
+        rotationQuarters: Int = 0,
+        publish: Bool = true
+    ) -> Placement? {
         guard canPlace(width: width, height: height, atRow: row, col: col) else { return nil }
-        let p = Placement(objectId: objectId, row: row, col: col, width: width, height: height, ownerId: ownerId)
-        objectWillChange.send()
+        let p = Placement(
+            objectId: objectId,
+            row: row,
+            col: col,
+            width: width,
+            height: height,
+            ownerId: ownerId,
+            rotationQuarters: rotationQuarters
+        )
         placements.append(p)
+        if publish { objectWillChange.send() }
         return p
     }
 

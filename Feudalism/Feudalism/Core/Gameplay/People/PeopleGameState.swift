@@ -18,11 +18,13 @@ extension GameState {
     static let firePersonSpacing = 0.95
     /// Najmanji krug – da i prvih par ljudi ima mjesta.
     static let fireMinSlots = 8
-    /// Jedan novi seljak svakih 30 poteza. 1 potez = 1 s.
-    static let immigrationEveryTicks = 30
+    /// Jedan novi seljak svakih 10 poteza. 1 potez = 1 s.
+    static let immigrationEveryTicks = 10
 
     var playerSeat: RealmSeat? {
-        realmSeats.seats.first(where: \.isPlayerFaction) ?? realmSeats.seats.first
+        // Jedna kopija — dvostruki pristup `seats` usred mutacije ruši Array storage.
+        let seats = realmSeats.seats
+        return seats.first(where: { $0.isPlayerFaction }) ?? seats.first
     }
 
     /// Živi ljudi frakcije koji su još u dvorcu (bez onih koji odlaze).
@@ -44,45 +46,102 @@ extension GameState {
 
     func gatheringRadius(of faction: String) -> Double {
         let n = gatheringSlots(of: faction)
-        return max(1.55, Double(n) * Self.firePersonSpacing / (2 * .pi))
+        let ideal = max(1.45, Double(n) * Self.firePersonSpacing / (2 * .pi))
+        // Krug ostaje unutar dvorišta vatre (ne raste u dvorac).
+        return min(ideal, GatheringHearth.yardRadius - 0.4)
+    }
+
+    /// Smije li seljak stati na ovoj točki oko vatre: unutar dvorišta, ne na vatri, ne na objektu/dvorcu.
+    func isValidFireStand(row: Double, col: Double, seat: RealmSeat) -> Bool {
+        let hearth = hearthCell(of: seat)
+        let dist = hypot(row - hearth.row, col - hearth.col)
+        guard dist >= GatheringHearth.fireClearRadius, dist <= GatheringHearth.yardRadius else { return false }
+        let r = Int(row.rounded())
+        let c = Int(col.rounded())
+        if seat.castleContains(row: r, col: c) { return false }
+        if realmSeats.seats.contains(where: { $0.id != seat.id && $0.castleContains(row: r, col: c) }) { return false }
+        return isGatherCellFree(row: r, col: c)
+    }
+
+    /// Točke na krugu / prstenovima unutar dvorišta, samo na slobodnom tlu.
+    private func fireStandPositions(seat: RealmSeat, count: Int) -> [(row: Double, col: Double)] {
+        guard count > 0 else { return [] }
+        let hearth = hearthCell(of: seat)
+        let perRing = max(gatheringSlots(of: seat.id), count)
+        let base = gatheringRadius(of: seat.id)
+        var result: [(row: Double, col: Double)] = []
+        var used = Set<MapCoordinate>()
+        var ring = 0
+        while result.count < count, ring < 5 {
+            let radius = min(base + Double(ring) * 0.7, GatheringHearth.yardRadius - 0.2)
+            guard radius >= GatheringHearth.fireClearRadius else {
+                ring += 1
+                continue
+            }
+            let slotsOnRing = perRing + ring * 3
+            for index in 0..<slotsOnRing {
+                guard result.count < count else { break }
+                let angle = (Double(index) + (ring % 2 == 0 ? 0 : 0.5)) / Double(slotsOnRing) * 2 * .pi
+                let row = hearth.row + sin(angle) * radius
+                let col = hearth.col + cos(angle) * radius
+                let cell = MapCoordinate(row: Int(row.rounded()), col: Int(col.rounded()))
+                guard !used.contains(cell), isValidFireStand(row: row, col: col, seat: seat) else { continue }
+                used.insert(cell)
+                result.append((row, col))
+            }
+            ring += 1
+        }
+        // Fallback: otvorena strana od dvorca (−row), unutar dvorišta.
+        let openRadius = min(max(base, GatheringHearth.fireClearRadius + 0.25), GatheringHearth.yardRadius - 0.25)
+        var attempt = 0
+        while result.count < count, attempt < count * 3 {
+            let spread = Double(attempt) * 0.45 - Double(count) * 0.2
+            let row = hearth.row - openRadius
+            let col = hearth.col + spread
+            let cell = MapCoordinate(row: Int(row.rounded()), col: Int(col.rounded()))
+            attempt += 1
+            if !used.contains(cell), isValidFireStand(row: row, col: col, seat: seat) {
+                used.insert(cell)
+                result.append((row, col))
+            }
+        }
+        while result.count < count {
+            let spread = Double(result.count) * 0.4 - Double(count) * 0.2
+            result.append((hearth.row - openRadius, hearth.col + spread))
+        }
+        return result
     }
 
     private func fireSlotPosition(seat: RealmSeat, slot: Int) -> (row: Double, col: Double) {
-        let perRing = gatheringSlots(of: seat.id)
-        let base = gatheringRadius(of: seat.id)
-        let ring = slot / perRing
-        let index = slot % perRing
-        let radius = base + Double(ring) * 0.85
-        let angle = (Double(index) + (ring % 2 == 0 ? 0 : 0.5)) / Double(perRing) * 2 * .pi
-        let hearth = hearthCell(of: seat)
-        return (hearth.row + sin(angle) * radius, hearth.col + cos(angle) * radius)
+        let positions = fireStandPositions(seat: seat, count: slot + 1)
+        return positions[min(slot, positions.count - 1)]
     }
 
-    /// Kad se kapacitet promijeni, seljaci se rasporede na novi krug.
+    /// Kad se kapacitet promijeni, seljaci se rasporede na novi krug (samo u dvorištu vatre).
     func refreshFireCircle(of seat: RealmSeat) {
-        var slot = 0
-        for person in peopleOf(faction: seat.id) where person.role == .peasant {
+        let peasants = peopleOf(faction: seat.id).filter { person in
+            guard person.role == .peasant else { return false }
             switch person.activity {
-            case .atFire, .returningToFire:
-                let pos = fireSlotPosition(seat: seat, slot: slot)
-                let index = slot
-                let here = hypot(person.row - pos.row, person.col - pos.col)
-                let aim = hypot(person.targetRow - pos.row, person.targetCol - pos.col)
-                if person.slot != index || here > 0.2 || aim > 0.2 {
-                    people.update(id: person.id) {
-                        $0.slot = index
-                        $0.targetRow = pos.row
-                        $0.targetCol = pos.col
-                        if $0.activity == .atFire {
-                            $0.row = pos.row
-                            $0.col = pos.col
-                            $0.facing = facingHearth($0, seat: seat)
-                        }
+            case .atFire, .returningToFire: return true
+            default: return false
+            }
+        }
+        let positions = fireStandPositions(seat: seat, count: max(1, peasants.count))
+        for (index, person) in peasants.enumerated() {
+            let pos = positions[min(index, positions.count - 1)]
+            let here = hypot(person.row - pos.row, person.col - pos.col)
+            let aim = hypot(person.targetRow - pos.row, person.targetCol - pos.col)
+            if person.slot != index || here > 0.2 || aim > 0.2 {
+                people.update(id: person.id) {
+                    $0.slot = index
+                    $0.targetRow = pos.row
+                    $0.targetCol = pos.col
+                    if $0.activity == .atFire {
+                        $0.row = pos.row
+                        $0.col = pos.col
+                        $0.facing = facingHearth($0, seat: seat)
                     }
                 }
-                slot += 1
-            default:
-                break
             }
         }
     }
@@ -126,6 +185,10 @@ extension GameState {
     /// Poveži hod i volove s mapom. Mora se zvati i nakon učitavanja partije.
     func bindMatchRuntimes() {
         people.onArrive = { [weak self] person in self?.personArrived(person) }
+        pathFinder.extraBlocks = { [weak self] layer, row, col in
+            guard layer == .surface else { return false }
+            return self?.realmSeats.seats.contains { $0.castleContains(row: row, col: col) } ?? false
+        }
         people.findPath = { [weak self] person, from, to in
             guard let self else { return [to] }
             if let job = person.activity.jobPlacementId,
@@ -133,6 +196,22 @@ extension GameState {
                let storeId = self.buildingStates[job]?.dropOffId,
                let routed = self.warehousePath(workplaceId: job, storeId: storeId, good: haul, from: from, to: to) {
                 return routed
+            }
+            let role = person.role
+            self.pathFinder.castleWalkCost = { [weak self] layer, row, col in
+                guard let self else { return .default }
+                return CastleWalk.pathCost(state: self, role: role, layer: layer, row: row, col: col)
+            }
+            self.pathFinder.castleWalkCanStep = { [weak self] layer, fr, fc, tr, tc in
+                guard let self else { return true }
+                return CastleWalk.canStep(
+                    state: self, role: role, layer: layer,
+                    fromRow: fr, fromCol: fc, toRow: tr, toCol: tc
+                )
+            }
+            defer {
+                self.pathFinder.castleWalkCost = nil
+                self.pathFinder.castleWalkCanStep = nil
             }
             return self.pathFinder.path(
                 in: self.mapLogic,
@@ -222,6 +301,57 @@ extension GameState {
         let row = min(max(hearth.row, Double(placement.row) - 1), Double(placement.row + placement.height))
         let col = min(max(hearth.col, Double(placement.col) - 0.5), Double(placement.col + placement.width) - 0.5)
         return (row, col)
+    }
+
+    /// Slobodni inženjeri frakcije (kod vatre / vraćaju se) — jedini smiju upravljati spravama na kuli.
+    func idleEngineers(of faction: String) -> [Person] {
+        peopleOf(faction: faction).filter {
+            $0.role == .specialist
+                && $0.specialistType == .engineer
+                && ($0.activity == .atFire || $0.activity == .returningToFire)
+        }
+    }
+
+    /// Pošalji do `count` slobodnih inženjera na kulu (ostaju specijalisti, ne radnici).
+    @discardableResult
+    func assignEngineersToTowerWeapon(placement: Placement, weapon _: TowerWeapon, count: Int) -> [Person] {
+        guard count > 0, let faction = owner(of: placement), let seat = seat(of: faction) else { return [] }
+        let target = entrance(of: placement, from: hearthCell(of: seat))
+        let destLayer = locatePlacement(id: placement.id)?.layer ?? .surface
+        var assigned: [Person] = []
+        var idle = idleEngineers(of: faction)
+            .sorted { hypot($0.row - target.row, $0.col - target.col) < hypot($1.row - target.row, $1.col - target.col) }
+        for _ in 0..<count {
+            guard let eng = idle.first else { break }
+            idle.removeFirst()
+            people.update(id: eng.id) {
+                $0.activity = .walkingToWork(placementId: placement.id)
+                $0.targetRow = target.row
+                $0.targetCol = target.col
+                $0.targetLayer = destLayer
+            }
+            if let updated = people.person(id: eng.id) {
+                assigned.append(updated)
+            }
+        }
+        return assigned
+    }
+
+    /// Inženjer napušta spravu i vraća se vatri (ostaje specijalist).
+    func sendEngineerBackToFire(personId: String) {
+        guard let person = people.person(id: personId),
+              person.role == .specialist,
+              person.specialistType == .engineer,
+              let seat = realmSeats.seats.first(where: { $0.id == person.factionId }) else { return }
+        let slot = person.slot >= 0 ? person.slot : freeSlot(faction: seat.id, soldiers: false)
+        let pos = fireSlotPosition(seat: seat, slot: slot)
+        people.update(id: personId) {
+            $0.slot = slot
+            $0.activity = .returningToFire
+            $0.targetRow = pos.row
+            $0.targetCol = pos.col
+            $0.targetLayer = .surface
+        }
     }
 
     /// Najbliži slobodni seljak vlasnika dobiva posao. Od tog trenutka je radnik i ne može se označiti.
@@ -325,9 +455,16 @@ extension GameState {
         peopleOf(faction: faction).filter { $0.role == .peasant }.count
     }
 
+    func soldierCount(of faction: String) -> Int {
+        peopleOf(faction: faction).filter { $0.role == .soldier }.count
+    }
+
     /// Što fali za obuku; nil = može se obučiti.
     func trainingProblem(_ type: SoldierType, faction: String) -> String? {
         if trainingGround(of: faction) == nil { return "Treba Trening." }
+        if soldierCount(of: faction) >= GameLimits.maxSoldiers {
+            return "Najviše \(GameLimits.maxSoldiers) vojnika."
+        }
         let price = PriceList.soldierPrice(type)
         if let lack = missing(for: price, faction: faction) { return "Nedostaje \(lack)." }
         if freePeasants(of: faction) == 0 { return "Nema slobodnog seljaka." }
@@ -447,8 +584,10 @@ extension GameState {
 
     /// Označeni (kralj / vojska / specijalisti) idu na cilj i stanu oko tog polja.
     func sendMarkedSoldiers(row: Int, col: Int, layer: MapLayer? = nil) {
-        let count = markedPeople.count
-        sendArmy(markedPeople, factionId: playerSeat?.id, row: row, col: col, layer: layer)
+        let group = markedPeople
+        let count = group.count
+        sendArmy(group, factionId: playerSeat?.id, row: row, col: col, layer: layer)
+        clearMarkedPeople()
         if !isMapEditorMode, count > 0 {
             LivePartyLog.shared.noteArmy(
                 from: self,
@@ -457,6 +596,12 @@ extension GameState {
                 col: col
             )
         }
+    }
+
+    /// Makni oznaku (zatvori traku označenih).
+    func clearMarkedPeople() {
+        markedPeople = []
+        groundMark = nil
     }
 
     /// Pošalji danu skupinu jedinica frakcije na (row, col).
@@ -522,15 +667,16 @@ extension GameState {
     /// Makni ciljnu točku kad nitko više ne ide prema njoj.
     func clearMoveOrderMarkerIfSettled() {
         guard moveOrderMarker != nil else { return }
-        let someoneMoving = markedPeople.contains { marked in
-            if marked.isKing {
-                guard let seat = playerSeat else { return false }
-                return abs(seat.kingRow - Double(seat.destinationRow)) > 0.15
-                    || abs(seat.kingCol - Double(seat.destinationCol)) > 0.15
+        var someoneMoving = false
+        if let seat = playerSeat {
+            someoneMoving = abs(seat.kingRow - Double(seat.destinationRow)) > 0.15
+                || abs(seat.kingCol - Double(seat.destinationCol)) > 0.15
+        }
+        if !someoneMoving {
+            someoneMoving = people.people.contains {
+                if case .soldierMoving = $0.activity { return true }
+                return false
             }
-            guard let person = people.person(id: marked.id) else { return false }
-            if case .soldierMoving = person.activity { return true }
-            return false
         }
         if !someoneMoving {
             moveOrderMarker = nil
@@ -538,13 +684,60 @@ extension GameState {
     }
 
     /// Raspored oko ciljnog polja: prvo središte, zatim prstenovi (1 po ćeliji).
+    /// Na kuli: najviše `soldierCapacity` vojnika na vrhu, ostali oko nje.
     private func gatherFormationSlots(count: Int, centerRow: Int, centerCol: Int) -> [(row: Double, col: Double)] {
         guard count > 0 else { return [] }
+        if let placement = activeMap.placement(at: MapCoordinate(row: centerRow, col: centerCol)),
+           let kind = TowerKind.kind(for: placement.objectId) {
+            return gatherTowerFormationSlots(count: count, tower: placement, kind: kind)
+        }
+        return gatherRingFormationSlots(count: count, centerRow: centerRow, centerCol: centerCol)
+    }
+
+    private func gatherTowerFormationSlots(
+        count: Int,
+        tower: Placement,
+        kind: TowerKind
+    ) -> [(row: Double, col: Double)] {
+        var slots: [(row: Double, col: Double)] = []
+        let centerR = Double(tower.row) + Double(max(1, tower.height)) / 2.0 - 0.5
+        let centerC = Double(tower.col) + Double(max(1, tower.width)) / 2.0 - 0.5
+        let offsets = kind.topFormationOffsets
+        let onTop = min(count, offsets.count)
+        for i in 0..<onTop {
+            let o = offsets[i]
+            slots.append((centerR + o.row, centerC + o.col))
+        }
+        if slots.count < count {
+            var skip = Set<MapCoordinate>()
+            for r in tower.row..<(tower.row + max(1, tower.height)) {
+                for c in tower.col..<(tower.col + max(1, tower.width)) {
+                    skip.insert(MapCoordinate(row: r, col: c))
+                }
+            }
+            let more = gatherRingFormationSlots(
+                count: count - slots.count,
+                centerRow: tower.row + tower.height / 2,
+                centerCol: tower.col + tower.width / 2,
+                skip: skip
+            )
+            slots.append(contentsOf: more)
+        }
+        return slots
+    }
+
+    private func gatherRingFormationSlots(
+        count: Int,
+        centerRow: Int,
+        centerCol: Int,
+        skip: Set<MapCoordinate> = []
+    ) -> [(row: Double, col: Double)] {
         var slots: [(row: Double, col: Double)] = []
         var radius = 0
         while slots.count < count, radius <= 24 {
             if radius == 0 {
-                if isGatherCellFree(row: centerRow, col: centerCol) {
+                let coord = MapCoordinate(row: centerRow, col: centerCol)
+                if !skip.contains(coord), isGatherCellFree(row: centerRow, col: centerCol) {
                     slots.append((Double(centerRow), Double(centerCol)))
                 }
             } else {
@@ -553,7 +746,8 @@ extension GameState {
                         guard max(abs(dr), abs(dc)) == radius else { continue }
                         let r = centerRow + dr
                         let c = centerCol + dc
-                        guard isGatherCellFree(row: r, col: c) else { continue }
+                        let coord = MapCoordinate(row: r, col: c)
+                        guard !skip.contains(coord), isGatherCellFree(row: r, col: c) else { continue }
                         slots.append((Double(r), Double(c)))
                         if slots.count >= count { break }
                     }
@@ -562,7 +756,6 @@ extension GameState {
             }
             radius += 1
         }
-        // Fallback: ako je sve blokirano, svi na cilj.
         while slots.count < count {
             slots.append((Double(centerRow), Double(centerCol)))
         }
@@ -576,9 +769,13 @@ extension GameState {
         case .more, .voda, .mocvara: return false
         default: break
         }
-        if let placement = activeMap.placement(at: MapCoordinate(row: row, col: col)),
-           Passage.blocks(objectId: placement.objectId) {
-            return false
+        if let placement = activeMap.placement(at: MapCoordinate(row: row, col: col)) {
+            if CastleWalk.allowsSoldierStand(objectId: placement.objectId) {
+                return true
+            }
+            if Passage.blocks(objectId: placement.objectId) {
+                return false
+            }
         }
         return true
     }

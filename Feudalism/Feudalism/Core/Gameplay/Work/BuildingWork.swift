@@ -43,10 +43,32 @@ struct BuildingState: Codable, Equatable {
     var sawTicks: Int?
     /// Faza usjeva na polju (sjetva / rast / berba). Životinje ne koriste.
     var fieldPhase: FieldPhase = .fallow
-    /// Mlin: melje pšenicu ili kukuruz u brašno.
+    /// Mlin: melje pšenicu/kukuruz u brašno ili suncokret u ulje.
     var millGrain: MillGrain = .wheat
+    /// Farma žita / kukuruza / jabuka / začina: odabrani usjev.
+    var fieldCrop: FieldCropChoice?
     /// Protok izvora (jedinice/potez). Izvor je nepromjenjiv; mijenja se samo protok.
     var springFlow: Double = UndergroundTerrain.defaultSpringFlow
+    /// Farma cvijeća: košnica na poljima 0…3 (četiri polja 2×2).
+    var flowerHives: [Bool] = Array(repeating: false, count: FlowerFarmRules.plotCount)
+    /// Farma cvijeća: 5. slot — radi svijeće od voska (manje što više košnica).
+    var flowerMakesCandles: Bool = true
+    /// Broj životinja u staji / toru (raste do maxHerd).
+    var livestockHeadcount: Int = 0
+    /// Kula: vrata (ulaz) ili prolaz (kroz kulu za sve).
+    var towerPassage: TowerPassageMode = .ulaz
+    /// Kupljena oružja na kuli (`TowerWeapon.rawValue`).
+    var towerWeaponsOwned: [String] = []
+    /// Trenutno odabrano oružje na kuli (`TowerWeapon.rawValue`).
+    var activeTowerWeapon: String? = nil
+    /// Posada: weapon rawValue → id-evi inženjera (max 2 po spravi).
+    var towerWeaponCrew: [String: [String]] = [:]
+    /// Zid ima drvene ljestve (1 ćelija na zidu).
+    var hasLadder = false
+    /// Stepenice: broj skala (visina susjednog zida).
+    var climbStepCount: Int = Steps.defaultStepCount
+    /// Indeks skale u nizu (0 = uz zid / najviša).
+    var climbStepIndex: Int = 0
 
     var hasWorkerInside: Bool { worker == .inside }
     var isOccupied: Bool { worker != .none }
@@ -54,7 +76,7 @@ struct BuildingState: Codable, Equatable {
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case worker, progress, cyclesCompleted, isOnFire, isClosed, waitingForInput, waitingForStorage, waitingForCandle, pendingOutputs, dropOffId, fetchingInputs, fetchedInputs, haulGood, waitingForTree, targetTreeId, chopProgress, sawTicks, fieldPhase, millGrain, springFlow
+        case worker, progress, cyclesCompleted, isOnFire, isClosed, waitingForInput, waitingForStorage, waitingForCandle, pendingOutputs, dropOffId, fetchingInputs, fetchedInputs, haulGood, waitingForTree, targetTreeId, chopProgress, sawTicks, fieldPhase, millGrain, fieldCrop, springFlow, flowerHives, flowerMakesCandles, livestockHeadcount, towerPassage, towerWeaponsOwned, activeTowerWeapon, towerWeaponCrew, hasLadder, climbStepCount, climbStepIndex
     }
 
     init(from decoder: Decoder) throws {
@@ -78,7 +100,21 @@ struct BuildingState: Codable, Equatable {
         sawTicks = try c.decodeIfPresent(Int.self, forKey: .sawTicks)
         fieldPhase = try c.decodeIfPresent(FieldPhase.self, forKey: .fieldPhase) ?? .fallow
         millGrain = try c.decodeIfPresent(MillGrain.self, forKey: .millGrain) ?? .wheat
+        fieldCrop = try c.decodeIfPresent(FieldCropChoice.self, forKey: .fieldCrop)
         springFlow = try c.decodeIfPresent(Double.self, forKey: .springFlow) ?? UndergroundTerrain.defaultSpringFlow
+        var hives = try c.decodeIfPresent([Bool].self, forKey: .flowerHives) ?? Array(repeating: false, count: FlowerFarmRules.plotCount)
+        while hives.count < FlowerFarmRules.plotCount { hives.append(false) }
+        if hives.count > FlowerFarmRules.plotCount { hives = Array(hives.prefix(FlowerFarmRules.plotCount)) }
+        flowerHives = hives
+        flowerMakesCandles = try c.decodeIfPresent(Bool.self, forKey: .flowerMakesCandles) ?? true
+        livestockHeadcount = try c.decodeIfPresent(Int.self, forKey: .livestockHeadcount) ?? 0
+        towerPassage = try c.decodeIfPresent(TowerPassageMode.self, forKey: .towerPassage) ?? .ulaz
+        towerWeaponsOwned = try c.decodeIfPresent([String].self, forKey: .towerWeaponsOwned) ?? []
+        activeTowerWeapon = try c.decodeIfPresent(String.self, forKey: .activeTowerWeapon)
+        towerWeaponCrew = try c.decodeIfPresent([String: [String]].self, forKey: .towerWeaponCrew) ?? [:]
+        hasLadder = try c.decodeIfPresent(Bool.self, forKey: .hasLadder) ?? false
+        climbStepCount = try c.decodeIfPresent(Int.self, forKey: .climbStepCount) ?? Steps.defaultStepCount
+        climbStepIndex = try c.decodeIfPresent(Int.self, forKey: .climbStepIndex) ?? 0
     }
 
     func encode(to encoder: Encoder) throws {
@@ -102,19 +138,59 @@ struct BuildingState: Codable, Equatable {
         try c.encodeIfPresent(sawTicks, forKey: .sawTicks)
         try c.encode(fieldPhase, forKey: .fieldPhase)
         try c.encode(millGrain, forKey: .millGrain)
+        try c.encodeIfPresent(fieldCrop, forKey: .fieldCrop)
         try c.encode(springFlow, forKey: .springFlow)
+        try c.encode(flowerHives, forKey: .flowerHives)
+        try c.encode(flowerMakesCandles, forKey: .flowerMakesCandles)
+        try c.encode(livestockHeadcount, forKey: .livestockHeadcount)
+        try c.encode(towerPassage, forKey: .towerPassage)
+        try c.encode(towerWeaponsOwned, forKey: .towerWeaponsOwned)
+        try c.encodeIfPresent(activeTowerWeapon, forKey: .activeTowerWeapon)
+        try c.encode(towerWeaponCrew, forKey: .towerWeaponCrew)
+        try c.encode(hasLadder, forKey: .hasLadder)
+        try c.encode(climbStepCount, forKey: .climbStepCount)
+        try c.encode(climbStepIndex, forKey: .climbStepIndex)
+    }
+
+    func ownsTowerWeapon(_ weapon: TowerWeapon) -> Bool {
+        towerWeaponsOwned.contains(weapon.rawValue)
+    }
+
+    func towerCrew(for weapon: TowerWeapon) -> [String] {
+        towerWeaponCrew[weapon.rawValue] ?? []
+    }
+
+    /// Sprava ispaljuje samo s punom posadom inženjera.
+    func isTowerWeaponManned(_ weapon: TowerWeapon) -> Bool {
+        towerCrew(for: weapon).count >= TowerWeapon.engineersPerWeapon
     }
 }
 
-/// Što mlin melje u brašno.
+/// Što mlin melje: pšenica/kukuruz → brašno; suncokret → ulje.
 enum MillGrain: String, Codable, Equatable, CaseIterable {
     case wheat
     case corn
+    case sunflower
 
     var input: Good {
         switch self {
         case .wheat: return .wheat
         case .corn: return .corn
+        case .sunflower: return .sunflower
+        }
+    }
+
+    var outputs: [Good: Int] {
+        switch self {
+        case .wheat, .corn: return [.flour: 2]
+        case .sunflower: return [.oil: 2]
+        }
+    }
+
+    var productLabel: String {
+        switch self {
+        case .wheat, .corn: return "brašno"
+        case .sunflower: return "ulje"
         }
     }
 
@@ -122,6 +198,7 @@ enum MillGrain: String, Codable, Equatable, CaseIterable {
         switch self {
         case .wheat: return "Pšenica"
         case .corn: return "Kukuruz"
+        case .sunflower: return "Suncokret"
         }
     }
 }
@@ -190,7 +267,7 @@ enum StorageKind: String, CaseIterable, Codable {
         case .pantry: return PantryGrid.capacity
         case .foodHall: return Food.capacity
         case .warehouse: return 400
-        case .stable: return 5
+        case .stable: return LivestockBarn.maxHorses
         }
     }
 
@@ -205,7 +282,8 @@ enum StorageKind: String, CaseIterable, Codable {
         case .foodHall: return [.food]
         case .warehouse: return [
             .stone, .wood, .iron, .hop, .beer, .wheat, .flour, .corn, .spirits, .wine,
-            .wax, .candle, .spices, .flowers, .wool, .hay
+            .wax, .candle, .spices, .flowers, .wool, .hay,
+            .lucerne, .sunflower, .coffee, .oil
         ]
         case .stable: return [.horse]
         }
@@ -261,13 +339,82 @@ enum StorageKind: String, CaseIterable, Codable {
 }
 
 extension GameState {
-    /// Ciklus građevine; mlin bira pšenicu ili kukuruz prema `millGrain`.
+    /// Ciklus građevine; mlin / usjev / piće / cvijeće / stoka ovisno o stanju.
     func workCycle(for placement: Placement, millGrain: MillGrain? = nil) -> WorkCycle? {
+        if placement.objectId == Flower.objectId {
+            return FlowerFarmRules.cycle(state: buildingStates[placement.id] ?? BuildingState())
+        }
+        if LivestockBarn.isLivestock(placement.objectId) {
+            return livestockWorkCycle(for: placement)
+        }
+        if placement.objectId == Tavern.objectId
+            || placement.objectId == Hotel.objectId
+            || placement.objectId == Canteen.objectId {
+            return drinkServiceCycle(for: placement)
+        }
+        if let crop = resolvedFieldCrop(for: placement) {
+            let ticks = WorkCycleCatalog.cycle(for: placement.objectId)?.durationTicks ?? 20
+            return crop.cycle(durationTicks: ticks)
+        }
         guard let base = WorkCycleCatalog.cycle(for: placement.objectId) else { return nil }
         guard placement.objectId == Windmill.objectId else { return base }
         let grain = millGrain ?? buildingStates[placement.id]?.millGrain ?? .wheat
         let amount = base.inputs.values.first ?? 2
-        return WorkCycle(kind: base.kind, durationTicks: base.durationTicks, inputs: [grain.input: amount], outputs: base.outputs)
+        return WorkCycle(kind: base.kind, durationTicks: base.durationTicks, inputs: [grain.input: amount], outputs: grain.outputs)
+    }
+
+    /// Odabrani usjev na farmi (default ako nije spremljen).
+    func resolvedFieldCrop(for placement: Placement) -> FieldCropChoice? {
+        let options = FieldCropChoice.options(forFarm: placement.objectId)
+        guard !options.isEmpty else { return nil }
+        if let saved = buildingStates[placement.id]?.fieldCrop, options.contains(saved) {
+            return saved
+        }
+        return options.first
+    }
+
+    /// Krčma / hotel: pivo pa vino (što ima na zalihi).
+    private func drinkServiceCycle(for placement: Placement) -> WorkCycle? {
+        guard let base = WorkCycleCatalog.cycle(for: placement.objectId) else { return nil }
+        let amount = base.inputs.values.first ?? 1
+        let drink: Good
+        if let faction = owner(of: placement) {
+            if goodAmount(.beer, of: faction) >= amount {
+                drink = .beer
+            } else if goodAmount(.wine, of: faction) >= amount {
+                drink = .wine
+            } else {
+                drink = .beer
+            }
+        } else {
+            drink = .beer
+        }
+        return WorkCycle(kind: base.kind, durationTicks: base.durationTicks, inputs: [drink: amount], outputs: base.outputs)
+    }
+
+    private func livestockWorkCycle(for placement: Placement) -> WorkCycle? {
+        guard let base = WorkCycleCatalog.cycle(for: placement.objectId) else { return nil }
+        let state = buildingStates[placement.id] ?? BuildingState()
+        let asYard = LivestockBarn.isYardFootprint(width: placement.width, height: placement.height)
+        let maxHerd = max(1, LivestockBarn.maxHerd(objectId: placement.objectId, asYard: asYard))
+        let head = max(1, min(max(state.livestockHeadcount, 1), maxHerd))
+        let factor = Double(head) / Double(maxHerd)
+        var outputs: [Good: Int] = [:]
+        for (good, amount) in base.outputs {
+            outputs[good] = max(1, Int((Double(amount) * factor).rounded(.up)))
+        }
+        return WorkCycle(kind: base.kind, durationTicks: base.durationTicks, inputs: base.inputs, outputs: outputs)
+    }
+
+    private func growLivestockHerd(placement: Placement, state: inout BuildingState) {
+        guard LivestockBarn.isLivestock(placement.objectId) else { return }
+        let asYard = LivestockBarn.isYardFootprint(width: placement.width, height: placement.height)
+        let maxHerd = LivestockBarn.maxHerd(objectId: placement.objectId, asYard: asYard)
+        if state.livestockHeadcount <= 0 {
+            state.livestockHeadcount = 1
+        } else if state.livestockHeadcount < maxHerd {
+            state.livestockHeadcount += 1
+        }
     }
 
     func setMillGrain(placementId: String, grain: MillGrain) {
@@ -282,6 +429,166 @@ extension GameState {
             state.haulGood = nil
         }
         buildingStates[placementId] = state
+        refreshBuildingAlerts()
+        objectWillChange.send()
+    }
+
+    func setFieldCrop(placementId: String, crop: FieldCropChoice) {
+        guard let located = locatePlacement(id: placementId) else { return }
+        let options = FieldCropChoice.options(forFarm: located.placement.objectId)
+        guard options.contains(crop) else { return }
+        var state = buildingStates[placementId] ?? BuildingState()
+        guard state.fieldCrop != crop else { return }
+        state.fieldCrop = crop
+        // Novi usjev od sljedeće sjetve.
+        if state.fieldPhase == .fallow || state.progress == 0 {
+            state.waitingForInput = false
+            state.pendingOutputs = [:]
+        }
+        buildingStates[placementId] = state
+        refreshBuildingAlerts()
+        objectWillChange.send()
+    }
+
+    /// Promijeni vrata / prolaz na kuli — košta 5 kamena.
+    @discardableResult
+    func setTowerPassage(placementId: String, mode: TowerPassageMode) -> String? {
+        guard let located = locatePlacement(id: placementId),
+              TowerKind.isTower(located.placement.objectId) else { return "Nije kula." }
+        guard isOwnedByPlayer(located.placement) else { return "Tuđa kula." }
+        var state = buildingStates[placementId] ?? BuildingState()
+        guard state.towerPassage != mode else { return nil }
+        let price = TowerPassageMode.upgradePrice
+        if let short = missing(for: price) { return "Nedostaje \(short)." }
+        pay(price)
+        state.towerPassage = mode
+        buildingStates[placementId] = state
+        people.mapVersion += 1
+        objectWillChange.send()
+        return nil
+    }
+
+    /// Kupi oružje (zlato + daske) i pošalji 2 inženjera. Ponovni klik na aktivno → skini posadu.
+    @discardableResult
+    func selectTowerWeapon(placementId: String, weapon: TowerWeapon) -> String? {
+        guard let located = locatePlacement(id: placementId),
+              let kind = TowerKind.kind(for: located.placement.objectId) else { return "Nije kula." }
+        guard isOwnedByPlayer(located.placement) else { return "Tuđa kula." }
+        if weapon.requiresLargeTower, !kind.allowsHeavyWeapons {
+            return "To oružje ide samo na veliku kulu."
+        }
+        var state = buildingStates[placementId] ?? BuildingState()
+        if state.activeTowerWeapon == weapon.rawValue {
+            releaseTowerWeaponCrew(placementId: placementId, weapon: weapon, state: &state)
+            state.activeTowerWeapon = nil
+            buildingStates[placementId] = state
+            objectWillChange.send()
+            return nil
+        }
+        if !state.ownsTowerWeapon(weapon) {
+            let price = weapon.price
+            if let short = missing(for: price) { return "Nedostaje \(short)." }
+            pay(price)
+            state.towerWeaponsOwned.append(weapon.rawValue)
+        }
+        pruneTowerWeaponCrew(placementId: placementId, weapon: weapon, state: &state)
+        let need = TowerWeapon.engineersPerWeapon - state.towerCrew(for: weapon).count
+        var manningError: String?
+        if need > 0 {
+            let assigned = assignEngineersToTowerWeapon(
+                placement: located.placement,
+                weapon: weapon,
+                count: need
+            )
+            var crew = state.towerCrew(for: weapon)
+            crew.append(contentsOf: assigned.map(\.id))
+            state.towerWeaponCrew[weapon.rawValue] = crew
+            if crew.count < TowerWeapon.engineersPerWeapon {
+                manningError = "Sprava treba \(TowerWeapon.engineersPerWeapon) inženjera (ima \(crew.count))."
+            }
+        }
+        state.activeTowerWeapon = weapon.rawValue
+        buildingStates[placementId] = state
+        objectWillChange.send()
+        return manningError
+    }
+
+    /// Sprava može ispaljivati samo s 2 inženjera na njoj.
+    func isTowerWeaponOperational(placementId: String, weapon: TowerWeapon) -> Bool {
+        guard let state = buildingStates[placementId], state.ownsTowerWeapon(weapon) else { return false }
+        pruneDeadTowerCrew(placementId: placementId)
+        let crew = buildingStates[placementId]?.towerCrew(for: weapon) ?? []
+        guard crew.count >= TowerWeapon.engineersPerWeapon else { return false }
+        return crew.allSatisfy { id in
+            guard let person = people.person(id: id) else { return false }
+            guard person.role == .specialist, person.specialistType == .engineer else { return false }
+            return person.activity.jobPlacementId == placementId
+        }
+    }
+
+    private func releaseTowerWeaponCrew(placementId: String, weapon: TowerWeapon, state: inout BuildingState) {
+        let ids = state.towerCrew(for: weapon)
+        state.towerWeaponCrew[weapon.rawValue] = []
+        for id in ids {
+            sendEngineerBackToFire(personId: id)
+        }
+    }
+
+    private func pruneTowerWeaponCrew(placementId: String, weapon: TowerWeapon, state: inout BuildingState) {
+        let alive = state.towerCrew(for: weapon).filter { id in
+            guard let person = people.person(id: id) else { return false }
+            return person.role == .specialist
+                && person.specialistType == .engineer
+                && person.activity.jobPlacementId == placementId
+        }
+        state.towerWeaponCrew[weapon.rawValue] = alive
+    }
+
+    private func pruneDeadTowerCrew(placementId: String) {
+        guard var state = buildingStates[placementId] else { return }
+        var changed = false
+        for key in state.towerWeaponCrew.keys {
+            let before = state.towerWeaponCrew[key] ?? []
+            let alive = before.filter { people.person(id: $0) != nil }
+            if alive.count != before.count {
+                state.towerWeaponCrew[key] = alive
+                changed = true
+            }
+        }
+        if changed {
+            buildingStates[placementId] = state
+        }
+    }
+
+    /// Kupi košnicu na polju farme cvijeća (4 daske). `plot` = 0…3.
+    @discardableResult
+    func buyFlowerHive(placementId: String, plot: Int) -> String? {
+        guard let located = locatePlacement(id: placementId), located.placement.objectId == Flower.objectId else {
+            return "Nije farma cvijeća."
+        }
+        guard (0..<FlowerFarmRules.plotCount).contains(plot) else { return "Nepoznato polje." }
+        guard isOwnedByPlayer(located.placement) else { return "Tuđa farma." }
+        var state = buildingStates[placementId] ?? BuildingState()
+        while state.flowerHives.count < FlowerFarmRules.plotCount { state.flowerHives.append(false) }
+        guard !state.flowerHives[plot] else { return "Na tom polju već stoji košnica." }
+        let price = FlowerFarmRules.hivePrice
+        guard canAfford(price) else { return "Nedostaje \(price.description)." }
+        pay(price)
+        state.flowerHives[plot] = true
+        buildingStates[placementId] = state
+        notePlacementsChanged()
+        refreshBuildingAlerts()
+        objectWillChange.send()
+        return nil
+    }
+
+    func setFlowerMakesCandles(placementId: String, enabled: Bool) {
+        guard locatePlacement(id: placementId)?.placement.objectId == Flower.objectId else { return }
+        var state = buildingStates[placementId] ?? BuildingState()
+        guard state.flowerMakesCandles != enabled else { return }
+        state.flowerMakesCandles = enabled
+        buildingStates[placementId] = state
+        notePlacementsChanged()
         refreshBuildingAlerts()
         objectWillChange.send()
     }
@@ -385,10 +692,9 @@ extension GameState {
             recordFoodArrival(good, goodAmount(good) - before, faction: faction)
         }
         if good != .gold, let faction = playerSeat?.id {
+            // Prvo zaključaj / oslobodi polja, pa tek onda osvježi 3D hrpe.
+            syncLagerBays(of: faction)
             warehouseGoodsEpoch &+= 1
-            DispatchQueue.main.async { [weak self] in
-                self?.syncLagerBays(of: faction)
-            }
         }
     }
 
@@ -578,8 +884,10 @@ extension GameState {
                     }
                 }
             }
+            let needsStableFeed = StableFeedRules.needsFeed(placement: p)
+            let hasStableFeed = !needsStableFeed || StableFeedRules.pickFeed(in: self, faction: faction) != nil
             let hasInputs = cycle.inputs.allSatisfy { goodAmount($0.key, of: faction) >= $0.value }
-            if state.progress == 0, !state.fetchedInputs, !hasInputs {
+            if state.progress == 0, !state.fetchedInputs, (!hasInputs || !hasStableFeed) {
                 state.waitingForInput = true
                 states[p.id] = state
                 continue
@@ -603,6 +911,11 @@ extension GameState {
                 continue
             }
             if state.progress == 0, !state.fetchedInputs {
+                if StableFeedRules.needsFeed(placement: p), !StableFeedRules.consumeFeed(in: self, faction: faction) {
+                    state.waitingForInput = true
+                    states[p.id] = state
+                    continue
+                }
                 for (good, amount) in cycle.inputs { addGood(good, -amount, to: faction) }
                 state.fetchedInputs = true
             }
@@ -621,6 +934,7 @@ extension GameState {
                     state.fetchedInputs = false
                     state.waitingForStorage = false
                     state.cyclesCompleted += 1
+                    growLivestockHerd(placement: p, state: &state)
                 } else {
                     let needs = Self.storageNeeds(cycle.outputs)
                     let free = freeRoom(faction)
@@ -645,6 +959,7 @@ extension GameState {
                             state.fetchedInputs = false
                             state.waitingForStorage = false
                             state.cyclesCompleted += 1
+                            growLivestockHerd(placement: p, state: &state)
                             sendWorkerToDeliver(from: p, to: dest, personId: courier.id)
                             state.worker = .walking(ticksLeft: ticksUntilArrival(courier))
                         } else if canDeliver {

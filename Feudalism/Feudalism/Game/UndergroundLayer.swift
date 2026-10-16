@@ -47,7 +47,8 @@ enum Underground {
         let floorNode = SCNNode(geometry: floor)
         floorNode.name = "undergroundFloor"
         floorNode.position = SCNVector3(0, -0.1, 0)
-        floorNode.categoryBitMask = 1
+        // Maska 2 = teren (vidi SceneHitMask.terrain) — klik ne prolazi kroz overlaye.
+        floorNode.categoryBitMask = 2
         root.addChildNode(floorNode)
 
         let wallHeight = depthMeters - 0.6

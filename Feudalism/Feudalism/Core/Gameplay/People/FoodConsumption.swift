@@ -2,8 +2,9 @@
 //  FoodConsumption.swift
 //  Feudalism
 //
-//  Hrana se troši tek kad frakcija ima smočnicu i barem jednu mjeru hrane.
-//  Svakih 60 s (jedno godišnje doba) ode točno jedna mjera, prva koja je ušla (FIFO).
+//  Hrana se troši tek kad frakcija ima smočnicu i barem jednog stanovnika.
+//  Svakih 60 s (jedno godišnje doba) ode onoliko mjera koliko traži broj ljudi
+//  (svakih peoplePerMealPortion stanovnika +1 mjera), FIFO iz smočnice.
 //  Jabuke, sir i ostalo su ista mjera; redoslijed ulaska određuje što izlazi.
 //  Glad spušta sreću (Happiness.swift). Pravila su ista za igrača i AI lordove.
 //
@@ -13,7 +14,10 @@ import Foundation
 enum FoodRules {
     /// Jedna mjera hrane po ovom broju poteza. Grafika: 1 potez = 1 s, dakle 60 s.
     static let ticksPerMeal = Season.turnsPerSeason
-    /// Jedna mjera po obroku, ne po osobi. Ostaje u pravilniku AI-a.
+    /// Svakih ovoliko stanovnika zatraži još jednu mjeru hrane po obroku (zaokruženo nagore).
+    /// Isti korak kao kapacitet kuće: 10 → 1 mjera, 100 → 10 mjera.
+    static let peoplePerMealPortion = GameState.peoplePerHouse
+    /// Množitelj po grupi stanovnika. Ostaje u pravilniku AI-a.
     static let portionPerPerson = 1
     /// Sva hrana u smočnici i roba „hrana”, stabilan redoslijed samo za zalihu koja je već bila tu.
     static var stockFood: [Good] {
@@ -25,6 +29,13 @@ enum FoodRules {
     }
 
     static var edible: [Good] { stockFood }
+
+    /// Koliko mjera treba za dani broj stanovnika (0 ako nema ljudi).
+    static func mealPortions(forPopulation pop: Int) -> Int {
+        guard pop > 0 else { return 0 }
+        let groups = (pop + peoplePerMealPortion - 1) / peoplePerMealPortion
+        return groups * portionPerPerson
+    }
 }
 
 extension GameState {
@@ -36,9 +47,10 @@ extension GameState {
         playerSeat.map { population(of: $0.id) } ?? 0
     }
 
-    /// 1 dok smočnica postoji (tada se jedna mjera traži), inače 0 i hrana se ne dira.
+    /// Broj mjera po obroku: raste sa stanovništvom; 0 bez smočnice ili bez ljudi.
     func mealSize(of faction: String) -> Int {
-        liveCount(Smocnica.objectId, of: faction) > 0 ? 1 : 0
+        guard liveCount(Smocnica.objectId, of: faction) > 0 else { return 0 }
+        return FoodRules.mealPortions(forPopulation: population(of: faction))
     }
 
     var mealSize: Int { playerSeat.map { mealSize(of: $0.id) } ?? 0 }
@@ -104,22 +116,34 @@ extension GameState {
         foodArrival[faction] = queue
     }
 
-    /// Jedna mjera, prva u redu. Vraća 1 kad obrok nije pojeden (nema smočnice ili nema hrane).
-    private func eatOne(_ seat: RealmSeat) -> Int {
-        guard liveCount(Smocnica.objectId, of: seat.id) > 0 else { return 1 }
+    /// Jedna mjera, prva u redu. Vraća `true` kad je pojeden.
+    private func eatOne(_ seat: RealmSeat) -> Bool {
+        guard liveCount(Smocnica.objectId, of: seat.id) > 0 else { return false }
         alignFoodQueue(for: seat.id)
-        guard var queue = foodArrival[seat.id], !queue.isEmpty else { return 1 }
+        guard var queue = foodArrival[seat.id], !queue.isEmpty else { return false }
         let good = queue.removeFirst()
         foodArrival[seat.id] = queue
         addGood(good, -1, to: seat.id, tracksArrival: false)
-        return 0
+        return true
+    }
+
+    /// Pojede `mealSize` mjera. Vraća koliko porcija falilo.
+    private func eatMeal(_ seat: RealmSeat) -> Int {
+        let need = mealSize(of: seat.id)
+        guard need > 0 else { return 0 }
+        var eaten = 0
+        for _ in 0..<need {
+            guard eatOne(seat) else { break }
+            eaten += 1
+        }
+        return need - eaten
     }
 
     func tickFood() {
         guard currentTurn > 0, currentTurn % FoodRules.ticksPerMeal == 0 else { return }
         var shortfall: [String: Int] = [:]
         for seat in realmSeats.seats where seat.kingAlive {
-            shortfall[seat.id] = eatOne(seat)
+            shortfall[seat.id] = eatMeal(seat)
         }
         if foodShortfall != shortfall { foodShortfall = shortfall }
     }

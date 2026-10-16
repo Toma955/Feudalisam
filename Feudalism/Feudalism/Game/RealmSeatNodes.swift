@@ -77,6 +77,20 @@ private func placeHearth(in node: SCNNode, snapshot: KingRenderSnapshot, rows: I
     let hearth: SCNNode
     if let existing = node.childNode(withName: "hearth", recursively: false) {
         hearth = existing
+        // Stari save / sesija bez dvorišta — dodaj disk prostora.
+        if hearth.childNode(withName: "hearthYard", recursively: false) == nil {
+            let yard = SCNCylinder(radius: CGFloat(GatheringHearth.yardRadius), height: 0.03)
+            let yardMat = SCNMaterial()
+            yardMat.diffuse.contents = NSColor(red: 0.32, green: 0.24, blue: 0.16, alpha: 1)
+            yardMat.emission.contents = NSColor(red: 0.08, green: 0.05, blue: 0.02, alpha: 1)
+            yardMat.lightingModel = .blinn
+            yard.materials = [yardMat]
+            let yardNode = SCNNode(geometry: yard)
+            yardNode.name = "hearthYard"
+            yardNode.position = SCNVector3(0, 0.012, 0)
+            yardNode.categoryBitMask = 1
+            hearth.insertChildNode(yardNode, at: 0)
+        }
     } else {
         hearth = GatheringHearth.makeNode()
         node.addChildNode(hearth)

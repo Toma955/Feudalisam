@@ -7,12 +7,14 @@
     "object_vegetables":  { "naziv": "Povrće",          "vrsta": "field",    "potezi": 18, "ulaz": {},                       "izlaz": { "vegetables": 3 } },
     "object_grapes":      { "naziv": "Vinograd",        "vrsta": "field",    "potezi": 22, "ulaz": {},                       "izlaz": { "grapes": 3 } },
     "object_spices":      { "naziv": "Začini",          "vrsta": "field",    "potezi": 24, "ulaz": {},                       "izlaz": { "spices": 2 } },
-    "object_flower":      { "naziv": "Cvijeće",         "vrsta": "field",    "potezi": 18, "ulaz": {},                       "izlaz": { "flowers": 2, "honey": 2, "wax": 1, "candle": 2 } },
+    "object_flower":      { "naziv": "Cvijeće",         "vrsta": "field",    "potezi": 18, "ulaz": {},                       "izlaz": { "flowers": 2, "candle": 4 } },
     "object_apple":       { "naziv": "Voćnjak",         "vrsta": "field",    "potezi": 22, "ulaz": {},                       "izlaz": { "apple": 3 } },
-    "object_chicken":     { "naziv": "Kokošinjac",      "vrsta": "animal",   "potezi": 15, "ulaz": {},                       "izlaz": { "eggs": 2, "chicken": 1 } },
+    "object_chicken":     { "naziv": "Kokošinjac",      "vrsta": "animal",   "potezi": 15, "ulaz": {},                       "izlaz": { "eggs": 2, "meat": 1 } },
     "object_pig":         { "naziv": "Svinjac",         "vrsta": "animal",   "potezi": 22, "ulaz": {},                       "izlaz": { "meat": 2, "sausages": 1 } },
-    "object_cow":         { "naziv": "Štala krava",     "vrsta": "animal",   "potezi": 20, "ulaz": {},                       "izlaz": { "milk": 2, "cheese": 1, "leather": 1 } },
-    "object_sheep":       { "naziv": "Tor",             "vrsta": "animal",   "potezi": 18, "ulaz": {},                       "izlaz": { "wool": 2, "milk": 1 } },
+    "object_cow":         { "naziv": "Štala krava",     "vrsta": "animal",   "potezi": 20, "ulaz": {},                       "izlaz": { "cheese": 2, "meat": 1 } },
+    "object_goat":        { "naziv": "Štala koza",      "vrsta": "animal",   "potezi": 18, "ulaz": {},                       "izlaz": { "cheese": 2, "meat": 1 } },
+    "object_sheep":       { "naziv": "Tor",             "vrsta": "animal",   "potezi": 18, "ulaz": {},                       "izlaz": { "wool": 2, "meat": 1 } },
+    "object_candle_shop": { "naziv": "Stroj za vosak",  "vrsta": "food",     "potezi": 14, "ulaz": { "honey": 2 },           "izlaz": { "wax": 2 } },
     "object_stable":      { "naziv": "Štala (konji)",   "vrsta": "animal",   "potezi": 40, "ulaz": {},                       "izlaz": { "horse": 1 } },
     "object_food":        { "naziv": "Hrana",           "vrsta": "food",     "potezi": 12, "ulaz": {},                       "izlaz": { "food": 2 } },
     "object_windmill":    { "naziv": "Mlin",            "vrsta": "food",     "potezi": 10, "ulaz": { "wheat": 2 },           "izlaz": { "flour": 2 } },
@@ -36,6 +38,6 @@
     "armory": 60,
     "pantry": 400,
     "warehouse": 400,
-    "stable": 5
+    "stable": 4
   }
 }

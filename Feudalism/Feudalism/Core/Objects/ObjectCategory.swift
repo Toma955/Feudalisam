@@ -21,6 +21,7 @@ enum ObjectCategory: String, CaseIterable, Identifiable, Codable {
     case radnici = "Radnici"
     case industrija = "Industrija"
     case infrastruktura = "Infrastruktura"
+    case ukrasi = "Ukrasi"
     case podzemlje = "Podzemlje"
     case ostali = "Ostali"
 
@@ -40,6 +41,7 @@ enum ObjectCategory: String, CaseIterable, Identifiable, Codable {
         case .radnici: return "radnici"
         case .industrija: return "industrija"
         case .infrastruktura: return "infrastruktura"
+        case .ukrasi: return "ukrasi"
         case .podzemlje: return "podzemlje"
         case .ostali: return "ostali"
         }
@@ -59,8 +61,25 @@ enum ObjectCategory: String, CaseIterable, Identifiable, Codable {
         case .radnici: return .blue
         case .industrija: return Color(red: 0.5, green: 0.45, blue: 0.35)
         case .infrastruktura: return Color(red: 0.52, green: 0.50, blue: 0.46)
+        case .ukrasi: return Color(red: 0.55, green: 0.72, blue: 0.45)
         case .podzemlje: return Color(red: 0.45, green: 0.38, blue: 0.32)
         case .ostali: return .secondary
         }
+    }
+
+    /// Kategorije koje služe igri (građevine / objekti u katalogu Objekti).
+    static var gameObjectGroups: [ObjectCategory] {
+        [.farme, .hrana, .spremista, .industrija, .vojska, .dvorac, .religija, .infrastruktura, .podzemlje, .ostali]
+    }
+
+    /// Stabla i ukrasi — zaseban katalog.
+    var isDecor: Bool { self == .ukrasi }
+
+    /// Karta / prirodni resursi — zaseban katalog.
+    var isMapResource: Bool { self == .resursi }
+
+    /// Pripada li katalogu „Objekti” (samo što služi igri).
+    var isGameObject: Bool {
+        !isDecor && !isMapResource && self != .vojnici && self != .radnici
     }
 }

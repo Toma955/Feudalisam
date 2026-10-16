@@ -60,8 +60,18 @@ enum TextMapCapture {
             resourceLine(gold: state.resources.gold, wood: state.resources.wood, stone: state.resources.stone, iron: state.resources.iron, food: state.food),
             peopleText(state: state)
         ]
-        if events.filter({ $0.second <= second }).isEmpty {
+        let relevant = events
+            .filter { $0.second <= second }
+            .sorted { lhs, rhs in
+                if lhs.second != rhs.second { return lhs.second < rhs.second }
+                return lhs.id < rhs.id
+            }
+        if relevant.isEmpty {
             lines.append("Nema poteza do ove sekunde.")
+        } else {
+            for event in relevant {
+                lines.append("\(event.second)s (\(event.row), \(event.col)) \(event.action)")
+            }
         }
         return lines.joined(separator: "\n")
     }
@@ -218,15 +228,14 @@ enum TextMapCapture {
 
     /// 0 ne prolazi, 0.5 spor teren, 1 ravno, 1.5 padina ili cesta, 2 oboje.
     private static func walkCode(cell: MapCell, road: Bool, sloped: Bool, blocked: Bool) -> String {
-        // More uvijek neprohodno; voda (rijeka) isto osim ako je eksplicitno jezero (movementIndex > 0).
-        if blocked || !cell.walkable || cell.movementIndex <= 0 || cell.povrsina == .more {
+        // Rijeka, jezero, more i močvara uvijek neprohodni.
+        if blocked || !cell.walkable || cell.movementIndex <= 0 || cell.povrsina.blocksWalking {
             return "0"
         }
         if sloped && road { return "2" }
         if sloped || road { return "1.5" }
         switch cell.povrsina {
         case .pustinja, .kamen, .obala: return "0.5"
-        case .voda: return "1" // jezero (prohodna voda)
         default: return "1"
         }
     }

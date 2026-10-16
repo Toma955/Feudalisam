@@ -12,6 +12,8 @@ final class MatchHistoryStore: ObservableObject {
     static let shared = MatchHistoryStore()
 
     @Published private(set) var summaries: [MatchHistorySummary] = []
+    /// true dok traje snimanje partije (draft na disku).
+    @Published private(set) var isRecording = false
 
     private var draft: MatchHistoryRecord?
     private var events: [MatchTimelineEvent] = []
@@ -55,6 +57,7 @@ final class MatchHistoryStore: ObservableObject {
         if draft?.id == id {
             draft = nil
             events = []
+            isRecording = false
         }
         let hadSummary = summaries.contains { $0.id == id }
         try? FileManager.default.removeItem(at: recordURL(id: id))
@@ -71,14 +74,14 @@ final class MatchHistoryStore: ObservableObject {
         return size.int64Value
     }
 
-    func beginRecording(from state: GameState, forced: Bool = false) {
+    func beginRecording(from state: GameState, forced: Bool = false, kindOverride: MatchHistoryKind? = nil) {
         guard !state.isMapEditorMode, state.isLevelReady, !state.isShowingMainMenu else { return }
-        guard state.recordThisMatch || forced else { return }
+        guard state.recordThisMatch || forced || kindOverride != nil else { return }
         guard state.gameMap.rows > 0, state.gameMap.cols > 0 else { return }
         guard draft == nil else { return }
 
         let players = makePlayers(from: state)
-        let kind = matchKind(from: state)
+        let kind = kindOverride ?? matchKind(from: state)
         let title = makeTitle(players: players, kind: kind, map: state.gameMap.displayDimensionString)
         let block = TextMapCapture.blockSize(rows: state.gameMap.rows, cols: state.gameMap.cols)
         let visionRows = max(1, (state.gameMap.rows + block - 1) / block)
@@ -98,10 +101,14 @@ final class MatchHistoryStore: ObservableObject {
             visionCols: visionCols,
             players: players,
             result: nil,
-            frames: []
+            frames: [],
+            decisions: []
         )
+        events = []
+        seedFromLiveLog(resources: state)
         appendFrame(from: state)
         persistDraft()
+        isRecording = true
     }
 
     /// Gumb Snimi partiju: odmah zapiše četiri mape, partija se nastavlja.
@@ -114,29 +121,35 @@ final class MatchHistoryStore: ObservableObject {
     }
 
     /// Građevina je pala na mapu: sekunda, koordinata, populacija i sreća u tom trenu.
-    func noteBuild(from state: GameState, name: String, objectId: String, row: Int, col: Int) {
+    func noteBuild(from state: GameState, name: String, objectId: String, row: Int, col: Int, actor: String? = nil) {
         let actionId = "action:build:\(objectId)"
-        LivePartyLog.shared.noteBuild(from: state, name: name, row: row, col: col, actionId: actionId)
+        // Prvo pokreni snimku (povuci starije poteze iz dnevnika), pa tek onda upiši ovaj potez.
         if draft == nil { beginRecording(from: state) }
+        LivePartyLog.shared.noteBuild(from: state, name: name, row: row, col: col, actionId: actionId)
         guard draft != nil else { return }
-        let actor = recordedActor(from: state)
-        let people = peopleNow(in: state, actor: actor)
+        let who = actor ?? recordedActor(from: state)
+        let people = peopleNow(in: state, actor: who)
         let action = "izgradio \(name) · populacija \(people.population) · sreća \(people.happiness)%"
-        recordDecision(
-            actor: actor,
-            second: max(0, state.currentTurn - 1),
+        let second = max(0, state.currentTurn - 1)
+        guard recordDecision(
+            actor: who,
+            second: second,
             action: action,
             row: row,
             col: col,
             population: people.population,
             happiness: people.happiness,
             actionId: actionId
-        )
+        ) else {
+            appendFrame(from: state, force: true)
+            persistDraft()
+            return
+        }
         events.append(MatchTimelineEvent(
             id: UUID().uuidString,
-            second: max(0, state.currentTurn - 1),
+            second: second,
             turn: state.currentTurn,
-            action: action,
+            action: "\(who): \(action)",
             row: row,
             col: col,
             gold: state.resources.gold,
@@ -196,8 +209,17 @@ final class MatchHistoryStore: ObservableObject {
         }
     }
 
-    func finishRecording(from state: GameState) {
-        guard var record = draft else { return }
+    /// Predloženo ime za dijalog spremanja (igrači · mapa).
+    func suggestedRecordingTitle(from state: GameState) -> String {
+        if let draft { return draft.title }
+        let players = makePlayers(from: state)
+        return makeTitle(players: players, kind: matchKind(from: state), map: state.gameMap.displayDimensionString)
+    }
+
+    /// Spremi snimku. Vraća id ako je spremljena.
+    @discardableResult
+    func finishRecording(from state: GameState, title: String? = nil) -> String? {
+        guard var record = draft else { return nil }
         if record.frames.last?.turn != state.currentTurn {
             appendFrame(from: state)
         }
@@ -205,11 +227,41 @@ final class MatchHistoryStore: ObservableObject {
         record.endedAt = Date()
         record.result = resultText(from: state)
         record.players = makePlayers(from: state)
-        record.title = makeTitle(players: record.players, kind: record.kind, map: record.mapLabel)
+        let custom = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        record.title = custom.isEmpty
+            ? makeTitle(players: record.players, kind: record.kind, map: record.mapLabel)
+            : custom
+        if record.kind == .experimental, custom.isEmpty {
+            record.title = "Eksperiment · " + record.title
+        }
         draft = nil
         events = []
-        guard !record.frames.isEmpty else { return }
+        isRecording = false
+        guard !record.frames.isEmpty else { return nil }
         save(record)
+        return record.id
+    }
+
+    /// Pauza: zaustavi snimanje i trajno spremi snimku u Povijest (opcionalno vlastito ime).
+    @discardableResult
+    func stopAndSaveRecording(from state: GameState, title: String? = nil) -> String {
+        guard draft != nil else { return "Nema aktivne snimke." }
+        let name = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        finishRecording(from: state, title: name.isEmpty ? nil : name)
+        if name.isEmpty {
+            return "Snimka je zaustavljena i spremljena."
+        }
+        return "Snimka „\(name)“ je spremljena."
+    }
+
+    /// Preimenuj postojeću snimku u Povijesti.
+    @discardableResult
+    func renameRecord(id: String, title: String) -> Bool {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, var record = record(id: id) else { return false }
+        record.title = name
+        updateRecord(record)
+        return true
     }
 
     // MARK: - Disk
@@ -281,6 +333,7 @@ final class MatchHistoryStore: ObservableObject {
         summaries = Array(summaries.prefix(maxStoredMatches))
     }
 
+    @discardableResult
     private func recordDecision(
         actor: String,
         second: Int,
@@ -290,10 +343,10 @@ final class MatchHistoryStore: ObservableObject {
         population: Int,
         happiness: Int,
         actionId: String? = nil
-    ) {
-        guard var record = draft else { return }
+    ) -> Bool {
+        guard var record = draft else { return false }
         var list = record.decisions ?? []
-        list.append(MatchDecision(
+        let decision = MatchDecision(
             id: UUID().uuidString,
             second: second,
             actor: actor,
@@ -303,9 +356,51 @@ final class MatchHistoryStore: ObservableObject {
             population: population,
             happiness: happiness,
             actionId: actionId
-        ))
+        )
+        let key = decisionKey(decision)
+        if list.contains(where: { decisionKey($0) == key }) { return false }
+        list.append(decision)
         record.decisions = list
         draft = record
+        return true
+    }
+
+    /// Ako snimanje krene usred partije, povuci zadnje poteze iz uživog dnevnika.
+    private func seedFromLiveLog(resources state: GameState) {
+        guard var record = draft else { return }
+        var list = record.decisions ?? []
+        var seen = Set(list.map { decisionKey($0) })
+        for decision in LivePartyLog.shared.decisions {
+            let key = decisionKey(decision)
+            guard seen.insert(key).inserted else { continue }
+            list.append(decision)
+            events.append(MatchTimelineEvent(
+                id: decision.id,
+                second: decision.second,
+                turn: decision.second + 1,
+                action: "\(decision.actor): \(decision.action)",
+                row: decision.row,
+                col: decision.col,
+                gold: state.resources.gold,
+                wood: state.resources.wood,
+                stone: state.resources.stone,
+                iron: state.resources.iron,
+                food: state.food,
+                population: decision.population,
+                happiness: decision.happiness
+            ))
+        }
+        list.sort { $0.second < $1.second }
+        events.sort { lhs, rhs in
+            if lhs.second != rhs.second { return lhs.second < rhs.second }
+            return lhs.id < rhs.id
+        }
+        record.decisions = list
+        draft = record
+    }
+
+    private func decisionKey(_ decision: MatchDecision) -> String {
+        "\(decision.second)|\(decision.actor)|\(decision.action)|\(decision.row)|\(decision.col)"
     }
 
     private func peopleNow(in state: GameState, actor: String) -> (population: Int, happiness: Int) {
@@ -349,6 +444,7 @@ final class MatchHistoryStore: ObservableObject {
     }
 
     private func matchKind(from state: GameState) -> MatchHistoryKind {
+        if state.isExperimentMatchActive { return .experimental }
         if state.isSandboxPlay { return .sandbox }
         switch state.campaign.type {
         case .military: return .military
@@ -358,12 +454,16 @@ final class MatchHistoryStore: ObservableObject {
 
     private func makeTitle(players: [MatchHistoryPlayer], kind: MatchHistoryKind, map: String) -> String {
         let names = players.map(\.name)
-        if names.isEmpty { return map }
-        if names.count == 1 { return "\(names[0]) · \(map)" }
-        return names.joined(separator: " vs ")
+        let base: String
+        if names.isEmpty { base = map }
+        else if names.count == 1 { base = "\(names[0]) · \(map)" }
+        else { base = names.joined(separator: " vs ") }
+        if kind == .experimental { return "Eksperiment · \(base)" }
+        return base
     }
 
     private func resultText(from state: GameState) -> String {
+        if state.isExperimentMatchActive { return "Eksperimentalna partija" }
         if state.isSandboxPlay { return "Solo graditelj" }
         if let result = state.campaignResult {
             return result.title

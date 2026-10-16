@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import CoreGraphics
 
 /// Jedan postavljeni objekt na mapi: gornji-lijevi ugao (row, col) + veličina (width × height) + život (HP).
 struct Placement: Identifiable, Codable, Sendable {
@@ -27,12 +28,24 @@ struct Placement: Identifiable, Codable, Sendable {
     /// Frakcija (RealmSeat.id) koja posjeduje građevinu. nil = postavljeno u map editoru;
     /// u partiji takvu građevinu preuzima najbliži dvorac.
     let ownerId: String?
+    /// Orjentacija u četvrtinama kruga (0…3 → 0° / 90° / 180° / 270°). Kod neparnog broja width↔height.
+    let rotationQuarters: Int
 
     enum CodingKeys: String, CodingKey {
-        case id, objectId, row, col, width, height, currentHealth, ownerId
+        case id, objectId, row, col, width, height, currentHealth, ownerId, rotationQuarters
     }
 
-    init(id: String? = nil, objectId: String, row: Int, col: Int, width: Int, height: Int, currentHealth: Int? = nil, ownerId: String? = nil) {
+    init(
+        id: String? = nil,
+        objectId: String,
+        row: Int,
+        col: Int,
+        width: Int,
+        height: Int,
+        currentHealth: Int? = nil,
+        ownerId: String? = nil,
+        rotationQuarters: Int = 0
+    ) {
         self.id = id ?? UUID().uuidString
         self.objectId = objectId
         self.row = row
@@ -41,6 +54,7 @@ struct Placement: Identifiable, Codable, Sendable {
         self.height = max(1, height)
         self.currentHealth = currentHealth ?? ObjectHealth.shared.maxHealth(for: objectId)
         self.ownerId = ownerId
+        self.rotationQuarters = ((rotationQuarters % 4) + 4) % 4
     }
 
     init(from decoder: Decoder) throws {
@@ -54,6 +68,8 @@ struct Placement: Identifiable, Codable, Sendable {
         height = try c.decode(Int.self, forKey: .height)
         currentHealth = try c.decodeIfPresent(Int.self, forKey: .currentHealth) ?? ObjectHealth.shared.maxHealth(for: decodedObjectId)
         ownerId = try c.decodeIfPresent(String.self, forKey: .ownerId)
+        let rq = try c.decodeIfPresent(Int.self, forKey: .rotationQuarters) ?? 0
+        rotationQuarters = ((rq % 4) + 4) % 4
     }
 
     func encode(to encoder: Encoder) throws {
@@ -66,6 +82,12 @@ struct Placement: Identifiable, Codable, Sendable {
         try c.encode(height, forKey: .height)
         try c.encode(currentHealth, forKey: .currentHealth)
         try c.encodeIfPresent(ownerId, forKey: .ownerId)
+        try c.encode(rotationQuarters, forKey: .rotationQuarters)
+    }
+
+    /// Yaw u radijanima za SceneKit (pozitivno = CCW oko Y).
+    var yawRadians: CGFloat {
+        CGFloat(rotationQuarters) * (.pi / 2)
     }
 
     /// Sve koordinate koje ovaj placement pokriva: [row..row+height) × [col..col+width).
@@ -83,9 +105,36 @@ struct Placement: Identifiable, Codable, Sendable {
 
     /// Kopija placementa s novim trenutnim zdravljem (za primjenu štete ili liječenja).
     func withHealth(_ newHealth: Int) -> Placement {
-        Placement(id: id, objectId: objectId, row: row, col: col, width: width, height: height, currentHealth: max(0, newHealth), ownerId: ownerId)
+        Placement(
+            id: id,
+            objectId: objectId,
+            row: row,
+            col: col,
+            width: width,
+            height: height,
+            currentHealth: max(0, newHealth),
+            ownerId: ownerId,
+            rotationQuarters: rotationQuarters
+        )
     }
 
     /// Je li objekt uništen (0 HP)?
     var isDestroyed: Bool { currentHealth <= 0 }
+}
+
+/// Rotacija otiska pri postavljanju (trackpad gesta / tipka R).
+enum PlacementRotation {
+    /// Smije li se objekt rotirati pri postavljanju (ne zid / stepenice / ljestve).
+    static func isAllowed(objectId: String) -> Bool {
+        !WallParent.isWall(objectId: objectId)
+            && objectId != Steps.objectId
+            && objectId != Ladder.objectId
+    }
+
+    /// Kod 90° / 270° zamijeni širinu i visinu (otisak na mreži).
+    static func size(width: Int, height: Int, quarters: Int) -> (width: Int, height: Int) {
+        let q = ((quarters % 4) + 4) % 4
+        if q % 2 == 0 { return (max(1, width), max(1, height)) }
+        return (max(1, height), max(1, width))
+    }
 }

@@ -111,7 +111,12 @@ final class MapLogic {
                     guard let cell = map.cell(row: r, col: c) else { continue }
                     let i = r * cols + c
                     buildable[i] = BuildRules.cellAllows(cell, objectId: "")
-                    movement[i] = cell.walkable ? Float(cell.movementIndex) : 0
+                    // Voda / more / močvara nikad nisu prohodni, ni na starim mapama s jezerom.
+                    if cell.povrsina.blocksWalking {
+                        movement[i] = 0
+                    } else {
+                        movement[i] = cell.walkable ? Float(cell.movementIndex) : 0
+                    }
                 }
             }
         }

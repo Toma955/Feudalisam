@@ -15,7 +15,7 @@ enum Oak: PlaceableSceneKitObject {
 
     static var gameObject: GameObject {
         let d = ObjectDimensions.oak
-        return GameObject(id: objectId, name: "Hrast", category: .resursi, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
+        return GameObject(id: objectId, name: "Hrast", category: .ukrasi, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
 
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? {

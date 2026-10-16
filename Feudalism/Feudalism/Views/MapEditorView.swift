@@ -1313,6 +1313,13 @@ struct MapEditorView: View {
 
             HUDBarDivider()
 
+            Text(GameModeKind.summary(forLordStartCount: max(1, gameState.gameMap.orderedLordStarts.count)))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.yellow.opacity(0.9))
+                .lineLimit(1)
+
+            HUDBarDivider()
+
             Text("Mreža:")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.85))

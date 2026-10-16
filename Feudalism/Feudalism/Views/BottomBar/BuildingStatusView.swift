@@ -43,6 +43,9 @@ struct BuildingStatusView: View {
                     healthBar(gameState.healthPercent(p))
                 }
                 Spacer(minLength: 8)
+                if mine, TowerKind.isTower(p.objectId) {
+                    towerPassageSwitch(placementId: p.id, selected: state.towerPassage)
+                }
                 if mine, gameState.hasSleepButton(for: p) {
                     smallButton(state.isClosed ? "Probudi" : "Spavaj", systemImage: state.isClosed ? "sun.max.fill" : "moon.zzz.fill") {
                         gameState.setWorkplaceClosed(placementId: p.id, closed: !state.isClosed)
@@ -50,8 +53,27 @@ struct BuildingStatusView: View {
                     .help("Spavanje šalje radnika vatri; novi ne dolazi dok se zgrada ne probudi.")
                 }
             }
+            if mine, let towerKind = TowerKind.kind(for: p.objectId) {
+                towerWeaponsPanel(placementId: p.id, kind: towerKind, state: state)
+            }
+            if mine, p.objectId == Flower.objectId {
+                flowerFarmPanel(placementId: p.id, state: state, faction: faction)
+            }
+            if LivestockBarn.isLivestock(p.objectId) {
+                livestockHerdRow(placement: p, state: state)
+            }
             if mine, p.objectId == Windmill.objectId {
                 millGrainSwitch(placementId: p.id, selected: state.millGrain)
+            }
+            if mine {
+                let crops = FieldCropChoice.options(forFarm: p.objectId)
+                if !crops.isEmpty {
+                    fieldCropSwitch(
+                        placementId: p.id,
+                        options: crops,
+                        selected: gameState.resolvedFieldCrop(for: p) ?? crops[0]
+                    )
+                }
             }
             if mine, p.objectId == Training.objectId {
                 TrainingPanelView(faction: faction)
@@ -243,13 +265,14 @@ struct BuildingStatusView: View {
         }
     }
 
-    /// Obrok: svaka osoba pojede porciju, pa potrošnja raste s brojem ljudi.
+    /// Obrok: potrošnja raste sa stanovništvom (svakih N ljudi +1 mjera).
     private var mealRow: some View {
         let short = gameState.playerFoodShortfall
+        let need = gameState.mealSize
         return HStack(spacing: 10) {
             Image(systemName: "fork.knife")
                 .foregroundStyle(.white.opacity(0.7))
-            Text("1 hrana svakih \(FoodRules.ticksPerMeal) s ako ima smočnicu · zaliha \(gameState.edibleFood)")
+            Text("\(need) hrana / \(FoodRules.ticksPerMeal) s (\(FoodRules.peoplePerMealPortion) ljudi = 1) · zaliha \(gameState.edibleFood)")
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.8))
             if short > 0 {
@@ -302,7 +325,7 @@ struct BuildingStatusView: View {
                 if let missing = gameState.missingStorage(for: cycle.outputs, of: faction) { return missing.missingText }
                 return gameState.fullStorage(for: cycle.outputs, of: faction)?.fullText ?? "Čeka mjesto u skladištu"
             }
-            if state.waitingForCandle { return "Čeka svijeću (farma cvijeća → vosak / svijeća)" }
+            if state.waitingForCandle { return "Čeka svijeću (vosak → farma cvijeća)" }
             if state.waitingForTree { return "Nema stabla za sječu" }
             if cycle.kind == .field {
                 switch state.fieldPhase {
@@ -405,6 +428,93 @@ struct BuildingStatusView: View {
         }
     }
 
+    private func towerPassageSwitch(placementId: String, selected: TowerPassageMode) -> some View {
+        let price = TowerPassageMode.upgradePrice
+        let canPay = gameState.canAfford(price)
+        return HStack(spacing: 8) {
+            ForEach(TowerPassageMode.allCases, id: \.self) { mode in
+                let active = selected == mode
+                Button {
+                    if !active {
+                        gameState.placementError = gameState.setTowerPassage(placementId: placementId, mode: mode)
+                    }
+                } label: {
+                    VStack(spacing: 1) {
+                        Text(mode.displayName)
+                            .font(.system(size: 11, weight: .semibold))
+                        if !active {
+                            Text(price.description)
+                                .font(.system(size: 9, design: .monospaced))
+                                .opacity(0.85)
+                        }
+                    }
+                    .foregroundStyle(active ? .black : .white.opacity(canPay ? 0.9 : 0.45))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(active ? Color.yellow.opacity(0.85) : Color.white.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(active)
+                .help(mode == .ulaz
+                      ? "Vrata — ulaz vojnika u kulu (\(price.description))."
+                      : "Prolaz kroz kulu za sve (\(price.description)).")
+            }
+        }
+    }
+
+    private func towerWeaponsPanel(placementId: String, kind: TowerKind, state: BuildingState) -> some View {
+        let weapons = TowerWeapon.available(for: kind)
+        let idleEng = gameState.playerSeat.map { gameState.idleEngineers(of: $0.id).count } ?? 0
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("Oružja · 2 inženjera / sprava · slobodno \(idleEng)")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.55))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(weapons) { weapon in
+                        let owned = state.ownsTowerWeapon(weapon)
+                        let active = state.activeTowerWeapon == weapon.rawValue
+                        let crew = state.towerCrew(for: weapon).count
+                        let manned = crew >= TowerWeapon.engineersPerWeapon
+                        Button {
+                            gameState.placementError = gameState.selectTowerWeapon(placementId: placementId, weapon: weapon)
+                        } label: {
+                            VStack(spacing: 2) {
+                                Image(systemName: weapon.systemImage)
+                                    .font(.system(size: 13))
+                                Text(weapon.displayName)
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.center)
+                                    .minimumScaleFactor(0.7)
+                                Text(owned
+                                     ? "\(crew)/\(TowerWeapon.engineersPerWeapon) inž."
+                                     : weapon.priceLabel)
+                                    .font(.system(size: 8, design: .monospaced))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.6)
+                            }
+                            .foregroundStyle(active ? Color.black : .white.opacity(0.92))
+                            .frame(width: 86, height: 58)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(active
+                                          ? Color.yellow.opacity(0.85)
+                                          : Color.white.opacity(manned ? 0.2 : (owned ? 0.14 : 0.1)))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(
+                            active
+                            ? "\(weapon.displayName) — \(weapon.fireSummary). Klik skida posadu."
+                            : "\(weapon.displayName) — \(weapon.fireSummary). Kupnja: \(weapon.priceLabel). Samo inženjeri."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private func millGrainSwitch(placementId: String, selected: MillGrain) -> some View {
         HStack(spacing: 8) {
             Text("Melje")
@@ -423,8 +533,103 @@ struct BuildingStatusView: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text("→ brašno")
+            Text("→ \(selected.productLabel)")
                 .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.55))
+        }
+    }
+
+    private func fieldCropSwitch(placementId: String, options: [FieldCropChoice], selected: FieldCropChoice) -> some View {
+        HStack(spacing: 8) {
+            Text("Usjev")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.7))
+            ForEach(options, id: \.self) { crop in
+                Button {
+                    gameState.setFieldCrop(placementId: placementId, crop: crop)
+                } label: {
+                    Text(crop.displayName)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(selected == crop ? .black : .white.opacity(0.9))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(selected == crop ? Color.yellow.opacity(0.85) : Color.white.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func livestockHerdRow(placement: Placement, state: BuildingState) -> some View {
+        let asYard = LivestockBarn.isYardFootprint(width: placement.width, height: placement.height)
+        let maxHerd = LivestockBarn.maxHerd(objectId: placement.objectId, asYard: asYard)
+        let head = min(max(state.livestockHeadcount, 0), maxHerd)
+        let form = asYard ? "tor" : "štala"
+        return Text("Stado \(head)/\(maxHerd) · \(form)")
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.75))
+    }
+
+    /// 4 košnice (4 daske / polje) + radionica svijeća od voska.
+    private func flowerFarmPanel(placementId: String, state: BuildingState, faction: String) -> some View {
+        let hives = state.flowerHives
+        let hiveCount = FlowerFarmRules.hiveCount(state)
+        let candles = FlowerFarmRules.candleOutput(hiveCount: hiveCount, makesCandles: state.flowerMakesCandles)
+        let wood = gameState.goodAmount(.wood, of: faction)
+        let wax = gameState.goodAmount(.wax, of: faction)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                ForEach(0..<FlowerFarmRules.plotCount, id: \.self) { plot in
+                    let has = plot < hives.count && hives[plot]
+                    Button {
+                        if !has {
+                            gameState.placementError = gameState.buyFlowerHive(placementId: placementId, plot: plot)
+                        }
+                    } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: has ? "hexagon.fill" : "hexagon")
+                                .font(.system(size: 14))
+                            Text(has ? "Košnica \(plot + 1)" : "+\(FlowerFarmRules.hiveWoodCost) daske")
+                                .font(.system(size: 9, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                        .foregroundStyle(has ? Color.yellow.opacity(0.95) : .white.opacity(wood >= FlowerFarmRules.hiveWoodCost ? 0.92 : 0.45))
+                        .frame(width: 72, height: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(has ? Color.yellow.opacity(0.22) : Color.white.opacity(0.1))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(has)
+                    .help(has
+                          ? "Košnica na polju \(plot + 1) — +med, −svijeće"
+                          : "Stavi košnicu na polje \(plot + 1) (\(FlowerFarmRules.hiveWoodCost) daske)")
+                }
+                Button {
+                    gameState.setFlowerMakesCandles(placementId: placementId, enabled: !state.flowerMakesCandles)
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: state.flowerMakesCandles ? "flame.fill" : "flame")
+                            .font(.system(size: 14))
+                        Text(state.flowerMakesCandles ? "Svijeće \(candles)" : "Svijeće off")
+                            .font(.system(size: 9, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    .foregroundStyle(state.flowerMakesCandles ? Color.orange.opacity(0.95) : .white.opacity(0.55))
+                    .frame(width: 72, height: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(state.flowerMakesCandles ? Color.orange.opacity(0.22) : Color.white.opacity(0.1))
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Svijeće od voska: bez košnica \(FlowerFarmRules.maxCandles), svaka košnica −1. Vosak iz stroja za vosak.")
+            }
+            Text("Med \(hiveCount)× · svijeće \(candles) (vosak \(wax)) · daske \(wood)")
+                .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.55))
         }
     }

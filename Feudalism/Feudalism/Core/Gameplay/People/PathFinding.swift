@@ -33,6 +33,12 @@ struct PathPoint: Codable, Equatable {
 final class PathFinder {
     private var logicId: ObjectIdentifier?
     private var minStepCost: Double = 1
+    /// Extra zatvorene ćelije (npr. tlocrt dvorca koji nije Placement). true = ne prolazi.
+    var extraBlocks: ((MapLayer, Int, Int) -> Bool)?
+    /// Dvor-hodanje (zid / stepenice / kula): override cijene ćelije po osobi.
+    var castleWalkCost: ((MapLayer, Int, Int) -> PathCellCost)?
+    /// Prijelaz tlo ↔ vrh zida samo na točki penjanja.
+    var castleWalkCanStep: ((MapLayer, Int, Int, Int, Int) -> Bool)?
 
     /// Točke od (iza) početka do cilja; zadnja je točno cilj. nil = cilj nije dostupan.
     func path(in logic: MapLogic, from start: PathPoint, to goal: PathPoint, useUnderground: Bool = true) -> [PathPoint]? {
@@ -77,6 +83,14 @@ final class PathFinder {
     }
 
     private func cost(_ logic: MapLogic, layer: MapLayer, row: Int, col: Int, useUnderground: Bool) -> Double? {
+        if extraBlocks?(layer, row, col) == true { return nil }
+        if let castle = castleWalkCost?(layer, row, col) {
+            switch castle {
+            case .blocked: return nil
+            case .walkable(let c): return c
+            case .default: break
+            }
+        }
         if layer == .underground, !useUnderground {
             return isShaftLanding(logic, row: row, col: col) ? 1 : nil
         }
@@ -147,9 +161,12 @@ final class PathFinder {
             for (dr, dc, length) in steps {
                 let nr = r + dr, nc = c + dc
                 guard let stepCost = cost(logic, layer: layer, row: nr, col: nc, useUnderground: useUnderground) else { continue }
+                if let allow = castleWalkCanStep, !allow(layer, r, c, nr, nc) { continue }
                 if dr != 0, dc != 0,
                    cost(logic, layer: layer, row: r + dr, col: c, useUnderground: useUnderground) == nil
                     || cost(logic, layer: layer, row: r, col: c + dc, useUnderground: useUnderground) == nil { continue }
+                if dr != 0, dc != 0, let allow = castleWalkCanStep,
+                   !allow(layer, r, c, r + dr, c) || !allow(layer, r, c, r, c + dc) { continue }
                 let n = nr * cols + nc
                 let tentative = g[current] + length * stepCost
                 if tentative < g[n] {
@@ -187,12 +204,21 @@ final class PathFinder {
     private func clearLine(_ logic: MapLogic, layer: MapLayer, _ a: PathPoint, _ b: PathPoint, useUnderground: Bool) -> Bool {
         let length = hypot(b.row - a.row, b.col - a.col)
         let samples = max(1, Int(length / 0.2))
+        var prevR = Int(a.row.rounded()), prevC = Int(a.col.rounded())
         for k in 0...samples {
             let t = Double(k) / Double(samples)
             let r = a.row + (b.row - a.row) * t, c = a.col + (b.col - a.col) * t
             for (orow, ocol) in [(-0.3, -0.3), (-0.3, 0.3), (0.3, -0.3), (0.3, 0.3)] {
                 if cost(logic, layer: layer, row: Int((r + orow).rounded()), col: Int((c + ocol).rounded()), useUnderground: useUnderground) == nil { return false }
             }
+            let nr = Int(r.rounded()), nc = Int(c.rounded())
+            if (nr != prevR || nc != prevC),
+               let allow = castleWalkCanStep,
+               !allow(layer, prevR, prevC, nr, nc) {
+                return false
+            }
+            prevR = nr
+            prevC = nc
         }
         return true
     }

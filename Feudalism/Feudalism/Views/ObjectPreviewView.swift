@@ -221,6 +221,10 @@ enum AboutGoodKind: String, CaseIterable, Identifiable {
     case spices
     case wine
     case sausages
+    case lucerne
+    case sunflower
+    case coffee
+    case oil
     case sword
     case shield
     case spear
@@ -250,6 +254,10 @@ enum AboutGoodKind: String, CaseIterable, Identifiable {
         case .spices: return "Začini"
         case .wine: return "Vino"
         case .sausages: return "Kobasice"
+        case .lucerne: return "Lucerna"
+        case .sunflower: return "Suncokret"
+        case .coffee: return "Kava"
+        case .oil: return "Ulje"
         case .sword: return "Mač"
         case .shield: return "Štit"
         case .spear: return "Koplje"

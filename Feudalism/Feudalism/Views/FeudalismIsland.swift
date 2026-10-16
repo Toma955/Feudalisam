@@ -158,14 +158,11 @@ struct MenuBrandIsland: View {
     var onSoloResources: (() -> Void)? = nil
     var onSoloImport: (() -> Void)? = nil
     var onSoloPersona: (() -> Void)? = nil
-    /// Kad je postavljen, island piše About i otvara Informacije, Kako igrati i Elemente igre.
+    /// Kad je postavljen, island pokazuje About tabove (Resursi…Informacije), uširoko koliko treba.
     var aboutTitle: String? = nil
-    var aboutInfoTitle: String = "Informacije"
-    var aboutHowToTitle: String = "Kako igrati"
-    var aboutElementsTitle: String = "Elementi igre"
-    var onAboutInfo: (() -> Void)? = nil
-    var onAboutHowTo: (() -> Void)? = nil
-    var onAboutElements: (() -> Void)? = nil
+    var aboutTabItems: [(id: String, title: String, icon: String)] = []
+    var aboutTabSelectedId: String? = nil
+    var onAboutTab: ((String) -> Void)? = nil
 
     @State private var collapseTask: Task<Void, Never>?
 
@@ -251,36 +248,34 @@ struct MenuBrandIsland: View {
             Text(aboutTitle ?? "")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.95))
-            HStack(spacing: 8) {
-                aboutIconButton("info.circle.fill", aboutInfoTitle, active: false, id: "about_info", help: .aboutInfo) {
-                    onAboutInfo?()
-                }
-                aboutIconButton("book.fill", aboutHowToTitle, active: false, id: "about_how_to", help: .aboutHowTo) {
-                    onAboutHowTo?()
-                }
-                aboutIconButton("square.grid.2x2.fill", aboutElementsTitle, active: true, id: "about_elements", help: .aboutElements) {
-                    onAboutElements?()
+            if !aboutTabItems.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(aboutTabItems, id: \.id) { tab in
+                        aboutTabButton(tab.icon, tab.title, active: aboutTabSelectedId == tab.id, id: "about_tab_\(tab.id)") {
+                            onAboutTab?(tab.id)
+                        }
+                    }
                 }
             }
         }
     }
 
-    private func aboutIconButton(_ icon: String, _ title: String, active: Bool, id: String, help: ContextualHelpID, action: @escaping () -> Void) -> some View {
+    private func aboutTabButton(_ icon: String, _ title: String, active: Bool, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
             }
             .foregroundStyle(active ? Color.green : .white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
             .background(active ? Color.green.opacity(0.22) : Color.white.opacity(0.12), in: Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
-        .contextualHelp(help)
     }
 
     private func soloActionButton(_ title: String, active: Bool, id: String, help: ContextualHelpID, action: @escaping () -> Void) -> some View {
@@ -379,7 +374,8 @@ struct MenuBrandIsland: View {
     private func hoverChanged(_ hovering: Bool) {
         collapseTask?.cancel()
         collapseTask = nil
-        guard !hovering, isExpanded else { return }
+        // About tabovi ostaju otvoreni na islandu.
+        guard !hovering, isExpanded, aboutTitle == nil else { return }
         collapseTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled else { return }

@@ -22,6 +22,7 @@ enum PlaceableSceneKitTypes {
         HugeWall.self,
         SmallWall.self,
         Steps.self,
+        Ladder.self,
         Castle.self,
         Market.self,
         Windmill.self,
@@ -59,6 +60,7 @@ enum PlaceableSceneKitTypes {
         AppleOrchard.self,
         Pig.self,
         Cow.self,
+        Goat.self,
         Sheep.self,
         // Stare mape: više se ne grade, ali se još učitavaju.
         Hive.self,

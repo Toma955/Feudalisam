@@ -48,17 +48,19 @@ extension GameState {
             addGood(good, amount, tracksArrival: tracksArrival)
         } else {
             let before = tracksArrival && FoodRules.isStockFood(good) ? goodAmount(good, of: faction) : 0
-            let put: Int = amount > 0 && good != .gold ? unitsThatFit(good, adding: amount, faction: faction) : amount
+            var put: Int = amount > 0 && good != .gold ? unitsThatFit(good, adding: amount, faction: faction) : amount
+            if good == .gold, put > 0 {
+                let room = GameLimits.maxGold - goodAmount(.gold, of: faction)
+                put = min(put, max(0, room))
+            }
             guard put != 0 else { return }
             factionStocks[faction, default: [:]][good] = max(0, goodAmount(good, of: faction) + put)
             if tracksArrival, FoodRules.isStockFood(good) {
                 recordFoodArrival(good, goodAmount(good, of: faction) - before, faction: faction)
             }
             if good != .gold {
+                syncLagerBays(of: faction)
                 warehouseGoodsEpoch &+= 1
-                DispatchQueue.main.async { [weak self] in
-                    self?.syncLagerBays(of: faction)
-                }
             }
         }
     }
@@ -73,7 +75,7 @@ extension GameState {
             let file = StartingResourcesLoader.startingResources()
             desired = [
                 .gold: file.gold, .wood: file.wood, .iron: file.iron, .stone: file.stone,
-                .food: file.food, .hop: file.hop, .hay: file.hay
+                .food: file.food, .hop: file.hop, .hay: file.hay, .apple: file.apple
             ]
         }
         for seat in realmSeats.seats where !isPlayerStock(seat.id) {

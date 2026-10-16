@@ -22,10 +22,14 @@ enum BuildingWorkersNotebook {
         return try? JSONDecoder().decode(FileShape.self, from: data)
     }()
 
-    /// Koliko radnika mora biti dodijeljeno građevini.
+    /// Koliko radnika mora biti dodijeljeno građevini (0 = bez radnika, npr. smočnica / skladište).
     static func required(for objectId: String) -> Int {
-        if let listed = file?.gradevine?[objectId] { return max(1, listed) }
-        return max(1, file?.zadano ?? 1)
+        if let listed = file?.gradevine?[objectId] { return max(0, listed) }
+        // Radna mjesta s ciklusom: zadano (obično 1). Ostalo (skladišta, ukrasi): 0.
+        if WorkCycleCatalog.isWorkplace(objectId) {
+            return max(0, file?.zadano ?? 1)
+        }
+        return 0
     }
 
     /// Koliko ih mora biti unutra da proizvodnja ide (ostali smiju biti kuriri).

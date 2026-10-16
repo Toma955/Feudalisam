@@ -86,7 +86,13 @@ struct AILordProfile: Identifiable, Codable, Equatable {
     /// Svi zadani lordovi dijele istu bilježnicu. Dimenzije bilježnice još nisu definirane.
     var notebookId: String
     /// Level je zaseban zapis. Za sada svaki lord ima svoj, svi na 0.0. Kasnije ih se može dijeliti.
+    /// Temelj (jezik 1.0) živi ovdje; istrenirani jezici imaju vlastiti weightsLevelId u slotu.
     var levelId: String
+
+    /// Tri jezika modela: [0] temelj 1.0, [1]/[2] istrenirane kopije.
+    var modelSlots: [AILordModelSlot]
+    /// Koji jezik lord trenutno koristi (0…2).
+    var activeSlotIndex: Int
 
     init(
         id: String? = nil,
@@ -102,9 +108,12 @@ struct AILordProfile: Identifiable, Codable, Equatable {
         losses: Int = 0,
         modelVersion: Int = 1,
         notebookId: String = AILordNotebook.sharedId,
-        levelId: String? = nil
+        levelId: String? = nil,
+        modelSlots: [AILordModelSlot]? = nil,
+        activeSlotIndex: Int = 0
     ) {
         let resolvedId = id ?? UUID().uuidString
+        let resolvedLevel = levelId ?? "level.\(resolvedId)"
         self.id = resolvedId
         self.name = name
         self.description = description
@@ -118,7 +127,92 @@ struct AILordProfile: Identifiable, Codable, Equatable {
         self.losses = losses
         self.modelVersion = modelVersion
         self.notebookId = notebookId
-        self.levelId = levelId ?? "level.\(resolvedId)"
+        self.levelId = resolvedLevel
+        self.modelSlots = modelSlots ?? AILordModelSlot.defaultTrio(profileId: resolvedId, foundationLevelId: resolvedLevel)
+        self.activeSlotIndex = min(2, max(0, activeSlotIndex))
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, description, iconName, colorHex
+        case fightingStyle, strategyFocus
+        case experienceLevel, gamesPlayed, wins, losses, modelVersion
+        case notebookId, levelId, modelSlots, activeSlotIndex
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let resolvedId = try c.decode(String.self, forKey: .id)
+        id = resolvedId
+        name = try c.decode(String.self, forKey: .name)
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        iconName = try c.decodeIfPresent(String.self, forKey: .iconName)
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex)
+        fightingStyle = try c.decodeIfPresent(AIFightingStyle.self, forKey: .fightingStyle) ?? .balanced
+        strategyFocus = try c.decodeIfPresent(AIStrategyFocus.self, forKey: .strategyFocus) ?? .expansion
+        experienceLevel = try c.decodeIfPresent(Int.self, forKey: .experienceLevel) ?? 1
+        gamesPlayed = try c.decodeIfPresent(Int.self, forKey: .gamesPlayed) ?? 0
+        wins = try c.decodeIfPresent(Int.self, forKey: .wins) ?? 0
+        losses = try c.decodeIfPresent(Int.self, forKey: .losses) ?? 0
+        modelVersion = try c.decodeIfPresent(Int.self, forKey: .modelVersion) ?? 1
+        notebookId = try c.decodeIfPresent(String.self, forKey: .notebookId) ?? AILordNotebook.sharedId
+        let resolvedLevel = try c.decodeIfPresent(String.self, forKey: .levelId) ?? "level.\(resolvedId)"
+        levelId = resolvedLevel
+        let decodedSlots = try c.decodeIfPresent([AILordModelSlot].self, forKey: .modelSlots)
+        if let decodedSlots, decodedSlots.count == 3 {
+            modelSlots = decodedSlots
+        } else {
+            modelSlots = AILordModelSlot.defaultTrio(profileId: resolvedId, foundationLevelId: resolvedLevel)
+        }
+        activeSlotIndex = min(2, max(0, try c.decodeIfPresent(Int.self, forKey: .activeSlotIndex) ?? 0))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(description, forKey: .description)
+        try c.encodeIfPresent(iconName, forKey: .iconName)
+        try c.encodeIfPresent(colorHex, forKey: .colorHex)
+        try c.encode(fightingStyle, forKey: .fightingStyle)
+        try c.encode(strategyFocus, forKey: .strategyFocus)
+        try c.encode(experienceLevel, forKey: .experienceLevel)
+        try c.encode(gamesPlayed, forKey: .gamesPlayed)
+        try c.encode(wins, forKey: .wins)
+        try c.encode(losses, forKey: .losses)
+        try c.encode(modelVersion, forKey: .modelVersion)
+        try c.encode(notebookId, forKey: .notebookId)
+        try c.encode(levelId, forKey: .levelId)
+        try c.encode(modelSlots, forKey: .modelSlots)
+        try c.encode(activeSlotIndex, forKey: .activeSlotIndex)
+    }
+
+    /// Težine koje lord trenutno koristi (aktivni jezik).
+    var activeWeightsLevelId: String {
+        let slots = modelSlots
+        let idx = min(slots.count - 1, max(0, activeSlotIndex))
+        guard idx >= 0, idx < slots.count, slots[idx].isSelectable else {
+            return levelId
+        }
+        return slots[idx].weightsLevelId.isEmpty ? levelId : slots[idx].weightsLevelId
+    }
+
+    var activeVersionLabel: String {
+        let idx = min(modelSlots.count - 1, max(0, activeSlotIndex))
+        guard idx >= 0, idx < modelSlots.count else { return "1.0" }
+        return modelSlots[idx].versionLabel
+    }
+
+    mutating func ensureModelSlots() {
+        if modelSlots.count != 3 {
+            modelSlots = AILordModelSlot.defaultTrio(profileId: id, foundationLevelId: levelId)
+            activeSlotIndex = 0
+            return
+        }
+        // Temelj uvijek na levelId, verzija 1.0.
+        if !modelSlots[0].isFoundation || modelSlots[0].weightsLevelId != levelId {
+            modelSlots[0] = .foundation(profileId: id, weightsLevelId: levelId)
+        }
+        activeSlotIndex = min(2, max(0, activeSlotIndex))
     }
 
     /// Ikona za UI (fallback ako nije postavljeno).

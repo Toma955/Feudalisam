@@ -23,7 +23,7 @@ struct TrainingPanelView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(SoldierType.allCases) { type in
-                        card(type)
+                        card(type, teamColor: teamColor)
                     }
                 }
                 .padding(.vertical, 2)
@@ -35,13 +35,17 @@ struct TrainingPanelView: View {
         gameState.peopleOf(faction: faction).filter { $0.role == .soldier }.count
     }
 
-    private func card(_ type: SoldierType) -> some View {
+    private var teamColor: Color {
+        Color(hex: gameState.seat(of: faction)?.colorHex ?? "#8B1E1E") ?? Color(red: 0.62, green: 0.16, blue: 0.14)
+    }
+
+    private func card(_ type: SoldierType, teamColor: Color) -> some View {
         let problem = gameState.trainingProblem(type, faction: faction)
         return Button {
             gameState.placementError = gameState.trainSoldier(type, faction: faction)
         } label: {
             VStack(spacing: 4) {
-                SoldierIcon(type: type, size: 44)
+                SoldierIcon(type: type, size: 44, teamColor: teamColor)
                 Text(type.displayName)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.95))
@@ -116,11 +120,13 @@ struct TrainingPanelView: View {
 struct SoldierIcon: View {
     let type: SoldierType
     var size: CGFloat = 44
+    /// Boja uniforme = boja tima / frakcije.
+    var teamColor: Color = Color(red: 0.62, green: 0.16, blue: 0.14)
 
     private let skin = Color(red: 0.9, green: 0.73, blue: 0.58)
     private let iron = Color(white: 0.7)
     private let wood = Color(red: 0.5, green: 0.32, blue: 0.16)
-    private let tunic = Color(red: 0.62, green: 0.16, blue: 0.14)
+    private var tunic: Color { teamColor }
 
     private let horseColor = Color(red: 0.45, green: 0.28, blue: 0.15)
 
@@ -172,12 +178,12 @@ struct SoldierIcon: View {
                 .frame(width: s * 0.1, height: s * 0.3)
                 .offset(x: s * 0.07, y: s * 0.32)
             RoundedRectangle(cornerRadius: s * 0.06)
-                .fill(type.hasArmor ? iron.opacity(0.85) : tunic)
+                .fill(type.hasArmor ? tunic.opacity(0.92) : tunic)
                 .frame(width: s * 0.3, height: s * 0.36)
                 .offset(y: s * 0.06)
             if type.hasArmor {
                 RoundedRectangle(cornerRadius: s * 0.03)
-                    .fill(tunic)
+                    .fill(tunic.opacity(0.75))
                     .frame(width: s * 0.12, height: s * 0.3)
                     .offset(y: s * 0.07)
             }
@@ -185,7 +191,7 @@ struct SoldierIcon: View {
                 .frame(width: s * 0.2, height: s * 0.2)
                 .offset(y: -s * 0.21)
             HelmetShape()
-                .fill(iron)
+                .fill(tunic.opacity(0.9))
                 .frame(width: s * 0.24, height: s * 0.13)
                 .offset(y: -s * 0.28)
             weapon(s)

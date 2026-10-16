@@ -74,7 +74,14 @@ enum FarmYard {
         return localRow == passageIndex || localCol == passageIndex
     }
 
-    static func makeNode(name: String, field: NSColor = earthColor, crop: Crop = .soil) -> SCNNode {
+    /// `hivePlots`: indeksi 0…3 za četiri polja 2×2 (cvijeće). `makesCandles`: radionica na polju 4.
+    static func makeNode(
+        name: String,
+        field: NSColor = earthColor,
+        crop: Crop = .soil,
+        hivePlots: [Bool] = [],
+        makesCandles: Bool = false
+    ) -> SCNNode {
         _ = field
         let container = SCNNode()
         container.name = name
@@ -84,6 +91,7 @@ enum FarmYard {
         let pathH = step * 0.12
         let plotW = CGFloat(plot) * step
         let plots: [(col: CGFloat, row: CGFloat)] = [(0.5, 0.5), (3.5, 0.5), (0.5, 3.5)]
+        let allPlotCenters: [(col: CGFloat, row: CGFloat)] = [(0.5, 0.5), (3.5, 0.5), (0.5, 3.5), (3.5, 3.5)]
 
         func plotCenter(localCol: CGFloat, localRow: CGFloat) -> SCNVector3 {
             SCNVector3((localCol - 2) * step, 0, (localRow - 2) * step)
@@ -155,7 +163,14 @@ enum FarmYard {
             }
         }
         if crop == .flowers {
-            addBeeHives(to: cropRoot, shedYard: plotCenter(localCol: 3.5, localRow: 3.5), step: step)
+            for (index, center) in allPlotCenters.enumerated() {
+                let hasHive = index < hivePlots.count ? hivePlots[index] : false
+                guard hasHive else { continue }
+                addBeeHive(to: cropRoot, at: plotCenter(localCol: center.col, localRow: center.row), step: step, index: index)
+            }
+            if makesCandles {
+                addCandleBench(to: cropRoot, shedYard: plotCenter(localCol: 3.5, localRow: 3.5), step: step)
+            }
         }
         container.addChildNode(cropRoot)
         return container
@@ -449,34 +464,51 @@ enum FarmYard {
         }
     }
 
-    /// Košnice uz gospodarsku zgradu (farma cvijeća).
-    private static func addBeeHives(to root: SCNNode, shedYard: SCNVector3, step: CGFloat) {
+    /// Jedna košnica na sredini polja.
+    private static func addBeeHive(to root: SCNNode, at origin: SCNVector3, step: CGFloat, index: Int) {
         let wood = material(hiveWood)
         let woodDark = material(hiveWoodDark)
-        let spots: [(CGFloat, CGFloat)] = [(-0.55, -0.35), (-0.15, -0.55), (0.35, -0.40)]
-        for (i, spot) in spots.enumerated() {
-            let hive = SCNNode()
-            let w = step * 0.28
-            let d = step * 0.22
-            for level in 0..<3 {
-                let box = SCNBox(width: w * (1 - CGFloat(level) * 0.08), height: step * 0.12, length: d * (1 - CGFloat(level) * 0.08), chamferRadius: 0)
-                box.materials = [level % 2 == 0 ? wood : woodDark]
-                let node = SCNNode(geometry: box)
-                node.position.y = step * 0.08 + CGFloat(level) * step * 0.12
-                hive.addChildNode(node)
-            }
-            let lid = SCNBox(width: w * 1.1, height: step * 0.04, length: d * 1.15, chamferRadius: 0)
-            lid.materials = [woodDark]
-            let lidNode = SCNNode(geometry: lid)
-            lidNode.position.y = step * 0.42
-            hive.addChildNode(lidNode)
-            hive.position = SCNVector3(
-                shedYard.x + spot.0 * step,
-                0,
-                shedYard.z + spot.1 * step
+        let hive = SCNNode()
+        hive.name = "flower_hive_\(index)"
+        let w = step * 0.32
+        let d = step * 0.26
+        for level in 0..<3 {
+            let box = SCNBox(width: w * (1 - CGFloat(level) * 0.08), height: step * 0.12, length: d * (1 - CGFloat(level) * 0.08), chamferRadius: 0)
+            box.materials = [level % 2 == 0 ? wood : woodDark]
+            let node = SCNNode(geometry: box)
+            node.position.y = step * 0.08 + CGFloat(level) * step * 0.12
+            hive.addChildNode(node)
+        }
+        let lid = SCNBox(width: w * 1.1, height: step * 0.04, length: d * 1.15, chamferRadius: 0)
+        lid.materials = [woodDark]
+        let lidNode = SCNNode(geometry: lid)
+        lidNode.position.y = step * 0.42
+        hive.addChildNode(lidNode)
+        hive.position = SCNVector3(origin.x + step * 0.15, 0, origin.z - step * 0.15)
+        hive.eulerAngles.y = CGFloat(index) * 0.2
+        root.addChildNode(hive)
+    }
+
+    /// Mali stol za lijevanje svijeća uz gospodarsku zgradu.
+    private static func addCandleBench(to root: SCNNode, shedYard: SCNVector3, step: CGFloat) {
+        let wood = material(fenceColor)
+        let wax = material(flowerYellow)
+        let bench = SCNBox(width: step * 0.55, height: step * 0.12, length: step * 0.28, chamferRadius: 0)
+        bench.materials = [wood]
+        let benchNode = SCNNode(geometry: bench)
+        benchNode.name = "flower_candle_bench"
+        benchNode.position = SCNVector3(shedYard.x - step * 0.55, step * 0.18, shedYard.z + step * 0.35)
+        root.addChildNode(benchNode)
+        for i in 0..<3 {
+            let candle = SCNCylinder(radius: step * 0.03, height: step * 0.18)
+            candle.materials = [wax]
+            let cNode = SCNNode(geometry: candle)
+            cNode.position = SCNVector3(
+                benchNode.position.x + CGFloat(i - 1) * step * 0.12,
+                step * 0.32,
+                benchNode.position.z
             )
-            hive.eulerAngles.y = CGFloat(i) * 0.15
-            root.addChildNode(hive)
+            root.addChildNode(cNode)
         }
     }
 

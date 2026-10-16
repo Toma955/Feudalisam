@@ -15,7 +15,7 @@ enum Fir: PlaceableSceneKitObject {
 
     static var gameObject: GameObject {
         let d = ObjectDimensions.fir
-        return GameObject(id: objectId, name: "Jela", category: .resursi, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
+        return GameObject(id: objectId, name: "Jela", category: .ukrasi, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
 
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? {

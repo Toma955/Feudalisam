@@ -20,19 +20,77 @@ struct AILordRulebook: Codable, Equatable {
     var match: MatchRules
     var workplaces: WorkplaceRules
     var campaigns: [CampaignRule]
+    /// Katalog Načini igre (solo, infinity, rat, ekonomija, diplomacija).
+    var playModes: [PlayModeRule]
+    /// Katalog Ograničenja — zakon za igrača i AI.
+    var limits: LimitsRules
+    /// Katalog Teren — površina, voda, brzina, lanac podloge.
+    var terrain: TerrainRulesBlock
     /// Svi potezi koje lord može odigrati: sagradi kuću/farmu/oružarnicu, obuci, porez, savez…
     var actions: [ActionRule]
+
+    struct TerrainRulesBlock: Codable, Equatable {
+        let roadSpeedFactor: Double
+        let slopeSpeedFactor: Double
+        let roadAndSlopeSpeedFactor: Double
+        let swampIfPassableSpeedFactor: Double
+        let seaDepthMin: Double
+        let seaDepthMax: Double
+        let seaDepthDefault: Double
+        let minPadCoverage: Double
+        let surfaces: [TerrainSurfaceRule]
+    }
+
+    struct TerrainSurfaceRule: Codable, Equatable, Identifiable {
+        let id: String
+        let name: String
+        let group: String
+        let waterKind: String
+        let depthMin: Double
+        let depthMax: Double
+        let depthDefault: Double
+        let passable: Int
+        let speedFactor: Double
+        let buildChain: String
+    }
+
+    struct PlayModeRule: Codable, Equatable, Identifiable {
+        let id: String
+        let order: Int
+        let title: String
+        let detail: String
+        let hasEnemies: Int
+        let escalatingWaves: Int
+        let code: Int
+    }
+
+    struct LimitsRules: Codable, Equatable {
+        let maxSoldiers: Int
+        let maxGold: Int
+    }
 
     struct BuildingRule: Codable, Equatable, Identifiable {
         var id: String { objectId }
         let objectId: String
         let name: String
+        /// Vrsta u katalogu (npr. „Smočnica”, „Trgovina”, „Farma”).
+        let kind: String
+        /// Grupa: farme / hrana / industrija / infrastruktura / ukrasi / resursi…
+        let group: String
         let category: String
         let width: Int
         let height: Int
         let isFlammable: Bool
+        let maxHealth: Int
+        let fireDamagePerTick: Int
         /// Roba → količina. Prazno = besplatno.
         let price: [String: Int]
+        let costStone: Int
+        let costWood: Int
+        let costIron: Int
+        let costGold: Int
+        /// Koliko radnika treba da bude operativna (0 = bez radnika).
+        let workers: Int
         /// nil = nije radno mjesto.
         let work: WorkRule?
         /// "armory" / "pantry" / "warehouse" / nil.
@@ -49,6 +107,15 @@ struct AILordRulebook: Codable, Equatable {
         /// Najmanji dio tlocrta na traženoj podlozi (zakon, 0.8).
         let minPadCoverage: Double
         let needsGroundwater: Bool
+        /// production / capability / storage / housing / presence
+        let effectKind: String
+        let effectSummary: String
+        /// Ulaz → izlaz (lanac).
+        let chain: String
+        /// 0 = proizvodnja, 1 = upravljanje, 2 = utjecaj
+        let purposeCode: Int
+        let purpose: String
+        let conditions: [String]
     }
 
     struct WorkRule: Codable, Equatable {
@@ -70,6 +137,10 @@ struct AILordRulebook: Codable, Equatable {
         let raw: Bool
         /// Građevine redom od sirovine do ove robe, npr. kruh: farma → mlin → pekara.
         let chain: [String]
+        /// Fiksna cijena u zlatu po jedinici; 0 = nije roba (zlato).
+        let unitPrice: Int
+        /// 1 = roba u katalogu Cijene, 0 = novac.
+        let isTradeGood: Int
     }
 
     struct MatchRules: Codable, Equatable {
@@ -183,6 +254,8 @@ struct AILordRulebook: Codable, Equatable {
         let immigrationEveryTicks: Int
         let walkSpeedCellsPerTick: Double
         let ticksPerMeal: Int
+        /// Svakih ovoliko stanovnika +1 mjera hrane po obroku (katalog Omjera).
+        let peoplePerMealPortion: Int
         let portionPerPerson: Int
         /// Što se jede, redom.
         let edible: [String]
@@ -198,15 +271,24 @@ struct AILordRulebook: Codable, Equatable {
         let start: Double
         let leaveBelow: Double
         let stepPerMeal: Double
+        let stepWithoutPantry: Double
+        let stepEmptyPantry: Double
         let hungerPenalty: Double
         let taxPenaltyPerLevel: Double
         let maxTaxLevel: Int
         let leaveEveryTicks: Int
+        let targetOneFoodKind: Double
+        let targetTwoFoodKinds: Double
+        let targetManyFoodKinds: Double
+        let decorBonusPerBuilding: Double
+        let immigrationEveryTicks: Int
     }
 
     struct ArmyRules: Codable, Equatable {
         let trainingBuilding: String
         let peoplePerSoldier: Int
+        /// Katalog Ograničenja.
+        let maxSoldiers: Int
         let soldiers: [SoldierRule]
     }
 
@@ -217,10 +299,12 @@ struct AILordRulebook: Codable, Equatable {
         let price: [String: Int]
         let speedFactor: Double
         let health: Int
+        let attackPower: Int
         let mainWeapon: String
         let shield: Bool
         let armor: Bool
         let mounted: Bool
+        let goldCost: Int
         /// Građevine koje moraju postojati: Trening + gdje se drži oprema (oružarnica, štala).
         let requiredBuildings: [String]
     }
@@ -239,28 +323,47 @@ extension AILordRulebook {
         let buildings = PlaceableSceneKitTypes.all.map { type -> BuildingRule in
             let id = type.objectId
             let object = ObjectCatalog.shared.object(id: id)
-            let cycle = WorkCycleCatalog.cycle(for: id)
-            let storage = StorageKind.of(buildingId: id)
+            let catalog = BuildingCatalog.entry(for: id)
+            let nums = catalog?.numbers
+            let cycle = catalog?.cycle ?? WorkCycleCatalog.cycle(for: id)
+            let storage = catalog?.storageKind ?? StorageKind.of(buildingId: id)
+            let behavior = ObjectBehaviorRegistry.behavior(for: id)
+            let price = catalog?.buildPrice ?? PriceList.price(for: id)
             return BuildingRule(
                 objectId: id,
-                name: object?.name ?? id,
+                name: catalog?.name ?? object?.name ?? id,
+                kind: catalog?.kindLabel ?? object?.category.key ?? ObjectCategory.ostali.key,
+                group: nums?.group ?? object?.category.key ?? ObjectCategory.ostali.key,
                 category: object?.category.key ?? ObjectCategory.ostali.key,
-                width: object?.size.width ?? 1,
-                height: object?.size.height ?? 1,
-                isFlammable: ObjectBehaviorRegistry.behavior(for: id).isFlammable,
-                price: goodsMap(PriceList.price(for: id).items),
+                width: nums?.width ?? object?.size.width ?? 1,
+                height: nums?.height ?? object?.size.height ?? 1,
+                isFlammable: (nums?.flammable ?? (behavior.isFlammable ? 1 : 0)) == 1,
+                maxHealth: nums?.maxHealth ?? behavior.maxHealth,
+                fireDamagePerTick: nums?.fireDamagePerTick ?? behavior.fireDamagePerTick,
+                price: goodsMap(price.items),
+                costStone: nums?.costStone ?? price.items[.stone] ?? 0,
+                costWood: nums?.costWood ?? price.items[.wood] ?? 0,
+                costIron: nums?.costIron ?? price.items[.iron] ?? 0,
+                costGold: nums?.costGold ?? price.items[.gold] ?? 0,
+                workers: nums?.workers ?? BuildingWorkersNotebook.required(for: id),
                 work: cycle.map {
                     WorkRule(kind: $0.kind.rawValue, durationTicks: $0.durationTicks, inputs: goodsMap($0.inputs), outputs: goodsMap($0.outputs))
                 },
                 storageKind: storage?.rawValue,
-                storageCapacity: storage?.capacityPerBuilding ?? 0,
+                storageCapacity: nums?.capacity ?? storage?.capacityPerBuilding ?? 0,
                 housing: id == House.objectId ? GameState.peoplePerHouse : 0,
                 requiredDeposit: BuildRules.requiredDeposit(for: id)?.rawValue,
                 allowedOnWater: BuildRules.waterObjectIds.contains(id),
-                farmlandOnly: BuildRules.isFarm(id),
-                requiresFlatPad: BuildRules.requiredPad(for: id) == .flat,
+                farmlandOnly: BuildRules.isCropFarm(id),
+                requiresFlatPad: BuildRules.requiredPad(for: id) == .flat || BuildRules.isLivestock(id),
                 minPadCoverage: BuildRules.minPadCoverage,
-                needsGroundwater: id == Spring.objectId
+                needsGroundwater: id == Spring.objectId,
+                effectKind: nums?.effectKind ?? BuildingEffectKind.presence.rawValue,
+                effectSummary: nums?.effectSummary ?? "",
+                chain: nums?.chain ?? catalog?.chainText ?? "—",
+                purposeCode: nums?.purposeCode ?? BuildingPurpose.influence.code,
+                purpose: nums?.purpose ?? BuildingPurpose.influence.rawValue,
+                conditions: catalog?.conditions ?? []
             )
         }
 
@@ -273,7 +376,9 @@ extension AILordRulebook {
                 producedBy: producers.map(\.objectId),
                 consumedBy: buildings.filter { $0.work?.inputs[good.rawValue] != nil }.map(\.objectId),
                 raw: producers.contains { $0.work?.inputs.isEmpty == true },
-                chain: chain(for: good.rawValue, buildings: buildings, visited: [])
+                chain: chain(for: good.rawValue, buildings: buildings, visited: []),
+                unitPrice: PriceList.shopUnitPrice(good),
+                isTradeGood: good.isTradeGood ? 1 : 0
             )
         }
         let start = StartingResourcesLoader.startingResources()
@@ -301,6 +406,7 @@ extension AILordRulebook {
                 immigrationEveryTicks: GameState.immigrationEveryTicks,
                 walkSpeedCellsPerTick: PeopleRuntime.speedCellsPerSecond,
                 ticksPerMeal: FoodRules.ticksPerMeal,
+                peoplePerMealPortion: FoodRules.peoplePerMealPortion,
                 portionPerPerson: FoodRules.portionPerPerson,
                 edible: FoodRules.edible.map { $0.rawValue },
                 growsWhenHappinessAtLeast: HappinessRules.leaveBelow,
@@ -310,22 +416,43 @@ extension AILordRulebook {
             army: ArmyRules(
                 trainingBuilding: Training.objectId,
                 peoplePerSoldier: 1,
+                maxSoldiers: GameLimits.maxSoldiers,
                 soldiers: SoldierType.allCases.map {
-                    SoldierRule(id: $0.rawValue, name: $0.displayName, price: goodsMap(PriceList.soldierPrice($0).items),
-                                speedFactor: $0.speedFactor, health: $0.health,
-                                mainWeapon: $0.mainWeapon.rawValue, shield: $0.hasShield, armor: $0.hasArmor, mounted: $0.isMounted,
-                                requiredBuildings: [Training.objectId] + Set($0.equipment.keys.compactMap { StorageKind.of($0)?.buildingId }).sorted())
+                    SoldierRule(
+                        id: $0.rawValue,
+                        name: $0.displayName,
+                        price: goodsMap(PriceList.soldierPrice($0).items),
+                        speedFactor: $0.speedFactor,
+                        health: $0.health,
+                        attackPower: $0.attackPower,
+                        mainWeapon: $0.mainWeapon.rawValue,
+                        shield: $0.hasShield,
+                        armor: $0.hasArmor,
+                        mounted: $0.isMounted,
+                        goldCost: $0.gold,
+                        requiredBuildings: [Training.objectId] + Set($0.equipment.keys.compactMap { StorageKind.of($0)?.buildingId }).sorted()
+                    )
                 }
             ),
-            happiness: HappinessRule(
-                start: HappinessRules.start,
-                leaveBelow: HappinessRules.leaveBelow,
-                stepPerMeal: HappinessRules.stepPerMeal,
-                hungerPenalty: HappinessRules.hungerPenalty,
-                taxPenaltyPerLevel: HappinessRules.taxPenaltyPerLevel,
-                maxTaxLevel: HappinessRules.maxTaxLevel,
-                leaveEveryTicks: HappinessRules.leaveEveryTicks
-            ),
+            happiness: {
+                let h = HappinessCatalog.numbers()
+                return HappinessRule(
+                    start: h.start,
+                    leaveBelow: h.leaveBelow,
+                    stepPerMeal: h.stepPerMeal,
+                    stepWithoutPantry: h.stepWithoutPantry,
+                    stepEmptyPantry: h.stepEmptyPantry,
+                    hungerPenalty: HappinessRules.hungerPenalty,
+                    taxPenaltyPerLevel: h.taxPenaltyPerLevel,
+                    maxTaxLevel: h.maxTaxLevel,
+                    leaveEveryTicks: h.leaveEveryTicks,
+                    targetOneFoodKind: h.targetOneFoodKind,
+                    targetTwoFoodKinds: h.targetTwoFoodKinds,
+                    targetManyFoodKinds: h.targetManyFoodKinds,
+                    decorBonusPerBuilding: h.decorBonusPerBuilding,
+                    immigrationEveryTicks: h.immigrationEveryTicks
+                )
+            }(),
             match: MatchRules(
                 startingStock: [
                     Good.gold.rawValue: start.gold, Good.wood.rawValue: start.wood, Good.iron.rawValue: start.iron,
@@ -356,6 +483,45 @@ extension AILordRulebook {
                     kingDeathLoses: true
                 )
             },
+            playModes: GameModeCatalog.allNumbers().map {
+                PlayModeRule(
+                    id: $0.id,
+                    order: $0.order,
+                    title: $0.title,
+                    detail: $0.detail,
+                    hasEnemies: $0.hasEnemies,
+                    escalatingWaves: $0.escalatingWaves,
+                    code: $0.code
+                )
+            },
+            limits: LimitsRules(
+                maxSoldiers: GameLimits.maxSoldiers,
+                maxGold: GameLimits.maxGold
+            ),
+            terrain: TerrainRulesBlock(
+                roadSpeedFactor: TerrainRules.roadSpeedFactor,
+                slopeSpeedFactor: TerrainRules.slopeSpeedFactor,
+                roadAndSlopeSpeedFactor: TerrainRules.roadAndSlopeSpeedFactor,
+                swampIfPassableSpeedFactor: TerrainRules.swampIfPassableSpeedFactor,
+                seaDepthMin: Double(TerrainRules.seaDepthMin),
+                seaDepthMax: Double(TerrainRules.seaDepthMax),
+                seaDepthDefault: Double(TerrainRules.seaDepthDefault),
+                minPadCoverage: TerrainRules.minPadCoverage,
+                surfaces: TerrainCatalog.allNumbers().map {
+                    TerrainSurfaceRule(
+                        id: $0.id,
+                        name: $0.name,
+                        group: $0.group,
+                        waterKind: $0.waterKind,
+                        depthMin: $0.depthMin,
+                        depthMax: $0.depthMax,
+                        depthDefault: $0.depthDefault,
+                        passable: $0.passable,
+                        speedFactor: $0.speedFactor,
+                        buildChain: $0.buildChain
+                    )
+                }
+            ),
             actions: makeActions(
                 buildings: buildings,
                 goods: goods,

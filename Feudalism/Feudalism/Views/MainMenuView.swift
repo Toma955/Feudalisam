@@ -13,7 +13,6 @@ private let glassCornerRadius: CGFloat = 28
 private let buttonCornerRadius: CGFloat = 16
 
 private let postavkeCategoryIconSize: CGFloat = 38
-private let postavkeBottomBarHeight: CGFloat = 64
 /// Okomiti izbornik – stane bez skrola, ostavlja mjesta islandu gore.
 private let menuPanelMaxWidth: CGFloat = 520
 private let menuPanelMaxHeight: CGFloat = 590
@@ -50,6 +49,7 @@ struct MainMenuView: View {
     @State private var aboutShowHowTo = false
     @State private var aboutInfoTick = 0
     @State private var aboutDockIn = false
+    @State private var postavkeDockIn = false
     @ObservedObject private var playback = RecordingPlayback.shared
     @ObservedObject private var trainingSession = TrainingSession.shared
     @ObservedObject private var aboutBrowser = AboutBrowser.shared
@@ -71,8 +71,10 @@ struct MainMenuView: View {
                         isPresented: $showSoloSetup,
                         showResources: $soloShowResources,
                         showPersona: $soloShowPersona,
-                        importTick: soloImportTick
+                        importTick: soloImportTick,
+                        experimentLordId: trainingSession.pendingExperimentLordId
                     )
+                        .id(trainingSession.pendingExperimentLordId.map { "exp-\($0)" } ?? "solo")
                         .environmentObject(gameState)
                         .ignoresSafeArea(edges: .bottom)
                         .transition(.asymmetric(
@@ -135,9 +137,10 @@ struct MainMenuView: View {
             .animation(.easeInOut(duration: menuPostavkeTransitionDuration), value: islandPage)
             .padding(.horizontal, isHomeDock ? 24 : 48)
             .padding(.top, isHomeDock ? 88 : 48)
-            .padding(.bottom, islandPage == .history || islandPage == .training ? 100 : (showAbout ? 118 : (showSoloSetup ? 0 : (isHomeDock ? 36 : 48))))
+            .padding(.bottom, islandPage == .history || islandPage == .training ? 100 : (showAbout || showPostavke || showSoloSetup ? 100 : (isHomeDock ? 36 : 48)))
 
-            if !hideTitle, islandPage != .history, islandPage != .training, !showAbout {
+            // About / Postavke / Solo: nema gornjeg islanda — botuni su u donjoj traci.
+            if !hideTitle, islandPage != .history, islandPage != .training, !showAbout, !showPostavke, !showSoloSetup {
                 if islandExpanded {
                     Color.clear
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -153,23 +156,7 @@ struct MainMenuView: View {
                         onTraining: { openIslandPage(.training) },
                         onHistory: { openIslandPage(.history) },
                         onFriends: { openIslandPage(.friends) },
-                        onPickAvatar: pickAvatar,
-                        soloTitle: showSoloSetup ? L("menu_solo") : nil,
-                        soloResourcesTitle: L("solo_resources"),
-                        soloImportTitle: L("solo_import_map"),
-                        soloPersonaTitle: L("solo_persona"),
-                        soloResourcesOn: soloShowResources,
-                        soloPersonaOn: soloShowPersona,
-                        onSoloResources: toggleSoloResources,
-                        onSoloImport: requestSoloImport,
-                        onSoloPersona: toggleSoloPersona,
-                        aboutTitle: showAbout ? L("menu_about") : nil,
-                        aboutInfoTitle: L("about_info"),
-                        aboutHowToTitle: L("about_how_to"),
-                        aboutElementsTitle: L("about_elements"),
-                        onAboutInfo: openAboutInfo,
-                        onAboutHowTo: openAboutHowTo,
-                        onAboutElements: openAboutElements
+                        onPickAvatar: pickAvatar
                     )
                     ContextualHelpCaptionBar()
                 }
@@ -196,6 +183,13 @@ struct MainMenuView: View {
                     .padding(.bottom, 28)
                     .allowsHitTesting(aboutDockIn)
             }
+            if !hideTitle, showPostavke {
+                postavkeDock
+                    .offset(y: postavkeDockIn ? 0 : 300)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 28)
+                    .allowsHitTesting(postavkeDockIn)
+            }
         }
         .sheet(isPresented: $showGameSetup) {
             GameSetupView()
@@ -206,25 +200,80 @@ struct MainMenuView: View {
                 soloShowResources = false
                 soloShowPersona = false
                 islandExpanded = false
+                // Odgodi: remount eksperimenta (false→true) ne smije obrisati pending lorda.
+                let lordId = trainingSession.pendingExperimentLordId
+                DispatchQueue.main.async {
+                    guard !showSoloSetup else { return }
+                    guard lordId != nil,
+                          trainingSession.pendingExperimentLordId == lordId,
+                          gameState.isShowingMainMenu,
+                          !gameState.isExperimentMatchActive else { return }
+                    trainingSession.pendingExperimentLordId = nil
+                    withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) {
+                        openIslandPage(.training)
+                    }
+                }
             }
+        }
+        .onAppear {
+            openTrainingIslandIfRequested()
         }
         .onChange(of: trainingSession.jumpToTraining) { go in
             guard go else { return }
-            trainingSession.jumpToTraining = false
-            withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) {
-                openIslandPage(.training)
+            openTrainingIslandIfRequested()
+        }
+        .onChange(of: trainingSession.jumpToTrainingTick) { tick in
+            guard tick > 0 else { return }
+            openTrainingIslandIfRequested()
+        }
+        .onChange(of: trainingSession.experimentSetupTick) { tick in
+            guard tick > 0, trainingSession.pendingExperimentLordId != nil else { return }
+            // Prvo zatvori paneli, pa u sljedećem ticku otvori Solo mape (izbjegni race s islandom).
+            showPostavke = false
+            showCampaign = false
+            showAILords = false
+            showMapEditorChoice = false
+            showAbout = false
+            islandPage = .none
+            islandExpanded = false
+            soloShowResources = false
+            soloShowPersona = false
+            if showSoloSetup {
+                showSoloSetup = false
+            }
+            DispatchQueue.main.async {
+                withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) {
+                    showSoloSetup = true
+                }
             }
         }
         .onChange(of: showAbout) { open in
             if open {
+                aboutShowHowTo = false
+                aboutBrowser.selectMenuItem(.resources)
                 aboutDockIn = false
+                islandExpanded = false
                 DispatchQueue.main.async {
                     withAnimation(.easeOut(duration: 0.48)) { aboutDockIn = true }
                 }
             } else {
                 aboutShowHowTo = false
+                aboutBrowser.selectMenuItem(.resources)
                 islandExpanded = false
                 aboutDockIn = false
+            }
+        }
+        .onChange(of: showPostavke) { open in
+            if open {
+                postavkeSection = .general
+                postavkeDockIn = false
+                islandExpanded = false
+                DispatchQueue.main.async {
+                    withAnimation(.easeOut(duration: 0.48)) { postavkeDockIn = true }
+                }
+            } else {
+                islandExpanded = false
+                postavkeDockIn = false
             }
         }
     }
@@ -258,20 +307,23 @@ struct MainMenuView: View {
         withAnimation(menuIslandMotion) { islandExpanded = false }
     }
 
-    private func openAboutInfo() {
+    private func selectAboutMenuItem(_ item: MenuGameBarItem) {
         aboutShowHowTo = false
-        aboutInfoTick += 1
-        withAnimation(menuIslandMotion) { islandExpanded = false }
+        aboutBrowser.selectMenuItem(item)
+        if item == .info { aboutInfoTick += 1 }
     }
 
-    private func openAboutHowTo() {
-        aboutShowHowTo = true
-        withAnimation(menuIslandMotion) { islandExpanded = false }
+    private func aboutDockBack() {
+        withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) { showAbout = false }
     }
 
-    private func openAboutElements() {
-        aboutShowHowTo = false
-        withAnimation(menuIslandMotion) { islandExpanded = false }
+    private func openTrainingIslandIfRequested() {
+        guard trainingSession.jumpToTraining || trainingSession.experimentReviewMatchId != nil else { return }
+        trainingSession.jumpToTraining = false
+        guard islandPage != .training else { return }
+        withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) {
+            openIslandPage(.training)
+        }
     }
 
     private func openIslandPage(_ page: MenuIslandPage) {
@@ -307,9 +359,7 @@ struct MainMenuView: View {
             }
             dockTile(title: L("menu_map_editor"), icon: "map.fill", id: "menu_map_editor") {
                 AudioManager.shared.stopIntroSoundtrack()
-                // Zakomentirano: ekran izbora / unos imena mape — odmah 200×200 editor.
-                // withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) { showMapEditorChoice = true }
-                gameState.createMapAndOpenEditor(name: "Mapa", side: MapSizePreset.size200.side) { _ in }
+                withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) { showMapEditorChoice = true }
             }
             dockTile(title: L("menu_settings"), icon: "gearshape.fill", id: "menu_settings") {
                 withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) { showPostavke = true }
@@ -414,10 +464,11 @@ struct MainMenuView: View {
 
     private func trainingModeButton(_ item: TrainingMode) -> some View {
         let on = trainingSession.mode == item
+        let showPercent = trainingSession.hasProgress(for: item)
         let percent = trainingSession.percent(for: item)
         return Button {
             guard !trainingSession.training else { return }
-            trainingSession.mode = item
+            trainingSession.beginMode(item)
         } label: {
             VStack(spacing: 1) {
                 HStack(spacing: 6) {
@@ -426,8 +477,10 @@ struct MainMenuView: View {
                     Text(item.title)
                         .font(.system(size: 13, weight: .semibold))
                 }
-                Text("\(percent)%")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                if showPercent {
+                    Text("\(percent)%")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                }
             }
             .foregroundStyle(on ? .black : .white)
             .padding(.horizontal, 12)
@@ -438,39 +491,113 @@ struct MainMenuView: View {
     }
 
     private var aboutDock: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                recordingButton("Natrag", "chevron.backward", on: false) {
-                    withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) { showAbout = false }
-                }
-                ForEach(AboutGoodsKind.allCases) { kind in
-                    recordingButton(kind.title, aboutGoodsIcon(kind), on: aboutBrowser.goodsKind == kind) {
-                        aboutBrowser.goodsKind = kind
-                    }
-                }
-                ForEach(aboutBrowser.buildCategories) { cat in
-                    recordingButton(cat.rawValue, "building.2.fill", on: !aboutBrowser.showSoldiers && aboutBrowser.category == cat) {
-                        aboutBrowser.showSoldiers = false
-                        aboutBrowser.category = cat
-                    }
-                }
-                recordingButton("Vojnici", "shield.fill", on: aboutBrowser.showSoldiers) {
-                    aboutBrowser.showSoldiers = true
+        VStack(spacing: 0) {
+            if aboutBrowser.menuSelection == .catalogs {
+                aboutCatalogsSubBar
+                    .padding(.horizontal, 18)
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+            MenuGameBottomBar(selection: aboutBrowser.menuSelection, iconSize: 36) { item in
+                if item == .back {
+                    aboutDockBack()
+                } else {
+                    selectAboutMenuItem(item)
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 18)
             .padding(.vertical, 10)
         }
-        .frame(maxWidth: 1120)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+        .frame(maxWidth: 920)
+        .background { BottomBarIslandChrome(corner: 26) }
+        .clipShape(RoundedRectangle(cornerRadius: 26))
+        .animation(.easeInOut(duration: 0.22), value: aboutBrowser.menuSelection == .catalogs)
     }
 
-    private func aboutGoodsIcon(_ kind: AboutGoodsKind) -> String {
+    /// Prošireni red kataloga (građevine, cijene, vojska, sreća…).
+    private var aboutCatalogsSubBar: some View {
+        HStack(spacing: 0) {
+            ForEach(AboutCatalogKind.barKinds) { kind in
+                Button {
+                    aboutBrowser.catalogKind = kind
+                } label: {
+                    catalogSubIcon(kind)
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .padding(.vertical, 2)
+                        .background(
+                            aboutBrowser.catalogKind == kind ? Color.white.opacity(0.18) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 10)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(catalogSubTitle(kind))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func catalogSubIcon(_ kind: AboutCatalogKind) -> some View {
         switch kind {
-        case .resources: return "shippingbox.fill"
-        case .food: return "fork.knife"
-        case .weapons: return "shield.lefthalf.filled"
+        case .buildings:
+            Image(systemName: "building.2.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 34, height: 34)
+        case .price:
+            Image(systemName: "tag.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 34, height: 34)
+        case .army:
+            Image(systemName: "shield.lefthalf.filled")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 34, height: 34)
+        case .happiness:
+            Image(systemName: "face.smiling")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 34, height: 34)
+        case .terrain:
+            Image(systemName: "globe.europe.africa.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 34, height: 34)
+        case .chain:
+            Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 34, height: 34)
+        case .limits:
+            Image(systemName: "hand.raised.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 34, height: 34)
+        case .ratios:
+            Image(systemName: "percent")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 34, height: 34)
+        case .modes:
+            Image(systemName: "flag.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 34, height: 34)
+        default:
+            Image(systemName: kind.icon)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 34, height: 34)
+        }
+    }
+
+    private func catalogSubTitle(_ kind: AboutCatalogKind) -> String {
+        switch kind {
+        case .price:
+            return L("solo_resources")
+        default:
+            return kind.title(gameState.appLanguage)
         }
     }
 
@@ -523,74 +650,59 @@ struct MainMenuView: View {
         .buttonStyle(.plain)
     }
 
+    /// Gore: sadržaj odabrane cjeline. Donji bar je van panela (postavkeDock).
     private var embeddedPostavkeContent: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button {
-                    withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) {
-                        showPostavke = false
-                    }
-                } label: {
-                    Label(L("menu_back"), systemImage: "chevron.backward")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.95))
-                }
-                .buttonStyle(.plain)
-                Spacer(minLength: 0)
-                VStack(spacing: 2) {
-                    Text(L("menu_settings"))
-                        .font(.custom("Georgia", size: 22))
-                        .fontWeight(.bold)
-                        .foregroundStyle(.white.opacity(0.98))
-                    Text(postavkeSection.title)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.7))
-                }
-                Spacer(minLength: 0)
-                Color.clear.frame(width: 80, height: 24)
-            }
-            .padding(.bottom, 12)
-
+        VStack(alignment: .leading, spacing: 12) {
+            Text(postavkeSection.title)
+                .font(.custom("Georgia", size: 26))
+                .foregroundStyle(.white.opacity(0.98))
             ScrollView {
                 PostavkeSectionContent(section: postavkeSection)
                     .environmentObject(gameState)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            HStack(spacing: 16) {
-                Button {
-                    if let prev = postavkeSection.previous { postavkeSection = prev }
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.9))
-                }
-                .buttonStyle(.plain)
-
-                HStack(spacing: 12) {
-                    ForEach(PostavkeSection.allCases) { section in
-                        Button {
-                            postavkeSection = section
-                        } label: {
-                            Image(systemName: section.icon)
-                                .font(.system(size: postavkeCategoryIconSize))
-                                .foregroundStyle(section == postavkeSection ? .white : .white.opacity(0.5))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Button {
-                    if let next = postavkeSection.next { postavkeSection = next }
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.9))
-                }
-                .buttonStyle(.plain)
-            }
-            .frame(height: postavkeBottomBarHeight)
         }
+    }
+
+    private var postavkeDock: some View {
+        HStack(spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) {
+                    showPostavke = false
+                }
+            } label: {
+                Image(systemName: "chevron.backward")
+                    .font(.system(size: postavkeCategoryIconSize * 0.5, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .frame(maxWidth: .infinity, minHeight: postavkeCategoryIconSize)
+                    .padding(.vertical, 2)
+            }
+            .buttonStyle(.plain)
+            .help(L("menu_back"))
+
+            ForEach(PostavkeSection.allCases) { section in
+                Button {
+                    postavkeSection = section
+                } label: {
+                    Image(systemName: section.icon)
+                        .font(.system(size: postavkeCategoryIconSize * 0.72, weight: .semibold))
+                        .foregroundStyle(section == postavkeSection ? .white : .white.opacity(0.45))
+                        .frame(maxWidth: .infinity, minHeight: postavkeCategoryIconSize)
+                        .padding(.vertical, 2)
+                        .background(
+                            section == postavkeSection ? Color.white.opacity(0.18) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 10)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(section.title)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 920)
+        .background { BottomBarIslandChrome(corner: 26) }
+        .clipShape(RoundedRectangle(cornerRadius: 26))
     }
 
     private func L(_ key: String) -> String {
@@ -606,7 +718,8 @@ struct MainMenuView: View {
         if islandPage == .saves { return historyPanelWidth }
         if islandPage == .training || islandPage == .multiplayer || islandPage == .friends { return historyPanelWidth }
         if islandPage != .none { return 720 }
-        if showMapEditorChoice || showCampaign { return 980 }
+        if showMapEditorChoice { return 1100 }
+        if showCampaign { return 980 }
         return menuPanelMaxWidth
     }
 
@@ -616,7 +729,7 @@ struct MainMenuView: View {
         if showAILords { return 820 }
         if showCampaign { return historyPanelHeight }
         if showAbout { return 860 }
-        if showMapEditorChoice { return 520 }
+        if showMapEditorChoice { return 780 }
         if islandPage == .history { return 980 }
         if islandPage == .saves { return historyPanelHeight }
         if islandPage == .training || islandPage == .multiplayer || islandPage == .friends { return historyPanelHeight }

@@ -12,6 +12,8 @@ enum MatchHistoryKind: String, Codable, CaseIterable, Identifiable {
     case sandbox
     case military
     case economic
+    /// Eksperimentalna partija: lord igra, na kraju Da/Ne na poteze, pa učenje.
+    case experimental
 
     var id: String { rawValue }
 
@@ -20,6 +22,7 @@ enum MatchHistoryKind: String, Codable, CaseIterable, Identifiable {
         case .sandbox: return "history_filter_sandbox"
         case .military: return "history_filter_military"
         case .economic: return "history_filter_economic"
+        case .experimental: return "history_filter_experimental"
         }
     }
 }

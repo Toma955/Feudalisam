@@ -47,10 +47,21 @@ struct BuildCategoryIcon: View {
 struct BuildCategoryContent: View {
     @EnvironmentObject private var gameState: GameState
     let category: BottomBarCategory
+    /// Solo / About pregled: ne postavlja građevinu, samo javlja odabir.
+    var browseOnly: Bool = false
+    var onBrowseSelect: ((String) -> Void)? = nil
     @State private var showTowerPicker = false
 
     private func select(_ objectId: String) {
+        if browseOnly {
+            onBrowseSelect?(objectId)
+            return
+        }
         gameState.selectedToolsPanelItem = nil
+        if gameState.isSoloTrainingShowingCorrect {
+            gameState.completeSoloTrainingShow(objectId: objectId)
+            return
+        }
         gameState.selectedPlacementObjectId = objectId
     }
 
@@ -86,14 +97,13 @@ struct BuildCategoryContent: View {
                             select(Castle.objectId)
                         },
                         onSelectSteps: {
-                            let targetId = gameState.isSoloMode || gameState.isMapEditorMode ? Steps.objectId : HugeWall.objectId
-                            placementDebugLog("UI click castle/steps -> \(targetId)")
-                            select(targetId)
+                            placementDebugLog("UI click castle/steps -> \(Steps.objectId)")
+                            select(Steps.objectId)
                         },
                         onSelectStairs: {
-                            let targetId = gameState.isSoloMode || gameState.isMapEditorMode ? Steps.objectId : HugeWall.objectId
-                            placementDebugLog("UI click castle/stairs -> \(targetId)")
-                            select(targetId)
+                            // Stube / ljestve — drvo, samo na zid.
+                            placementDebugLog("UI click castle/stairs -> \(Ladder.objectId)")
+                            select(Ladder.objectId)
                         },
                         onSelectGates: { select(Gates.objectId) },
                         onSelectStable: { select(Stable.objectId) },
@@ -184,7 +194,8 @@ struct BuildCategoryContent: View {
                 onSelectTavern: { select(Tavern.objectId) },
                 onSelectPantry: { select(Smocnica.objectId) },
                 onSelectBakery: { select(Bakery.objectId) },
-                onSelectCanteen: { select(Canteen.objectId) }
+                onSelectCanteen: { select(Canteen.objectId) },
+                onSelectWaxMachine: { select(CandleShop.objectId) }
             )
         case .cave:
             CaveButtonExpandedView(onSelect: { select($0) })

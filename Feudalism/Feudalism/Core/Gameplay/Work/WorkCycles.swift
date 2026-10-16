@@ -21,6 +21,7 @@ enum Good: String, CaseIterable, Codable {
     case honey, wax, candle
     case vegetables, grapes, spices, flowers
     case meat, chicken, sausages, milk, cheese, wool, hay
+    case lucerne, sunflower, coffee, oil
     case sword, shield, bow, spear, leather
     case horse
 
@@ -56,6 +57,10 @@ enum Good: String, CaseIterable, Codable {
         case .cheese: return "sir"
         case .wool: return "vuna"
         case .hay: return "sijeno"
+        case .lucerne: return "lucerna"
+        case .sunflower: return "suncokret"
+        case .coffee: return "kava"
+        case .oil: return "ulje"
         case .sword: return "mač"
         case .shield: return "štit"
         case .bow: return "luk"
@@ -64,6 +69,12 @@ enum Good: String, CaseIterable, Codable {
         case .horse: return "konj"
         }
     }
+
+    /// Roba u katalogu Cijene (novac nije roba).
+    var isTradeGood: Bool { self != .gold }
+
+    /// Fiksna cijena u zlatu po jedinici.
+    var unitPrice: Int { PriceList.shopUnitPrice(self) }
 }
 
 /// Vrsta rada – određuje kako godišnje doba utječe na brzinu.
@@ -101,7 +112,7 @@ enum WorkKind: String, Codable {
     }
 }
 
-struct WorkCycle {
+struct WorkCycle: Equatable {
     let kind: WorkKind
     /// Potezi jednog ciklusa pri punoj brzini.
     let durationTicks: Int
@@ -118,29 +129,37 @@ enum WorkCycleCatalog {
     private static func builtIn(_ objectId: String) -> WorkCycle? {
         switch objectId {
         // Farme
-        case Farm.objectId: return WorkCycle(kind: .field, durationTicks: 20, inputs: [:], outputs: [.wheat: 3, .hay: 1])
-        case Corn.objectId: return WorkCycle(kind: .field, durationTicks: 20, inputs: [:], outputs: [.corn: 3])
+        case Farm.objectId: return FieldCropChoice.wheat.cycle(durationTicks: 20)
+        case Corn.objectId: return FieldCropChoice.corn.cycle(durationTicks: 20)
         case Hop.objectId: return WorkCycle(kind: .field, durationTicks: 20, inputs: [:], outputs: [.hop: 2])
         case Vegetables.objectId: return WorkCycle(kind: .field, durationTicks: 18, inputs: [:], outputs: [.vegetables: 3])
         case Grapes.objectId: return WorkCycle(kind: .field, durationTicks: 22, inputs: [:], outputs: [.grapes: 3])
-        case Spices.objectId: return WorkCycle(kind: .field, durationTicks: 24, inputs: [:], outputs: [.spices: 2])
-        // Cvijeće: gredice + košnice — med, vosak i svijeće (nema zasebne svijećarnice).
-        case Flower.objectId: return WorkCycle(kind: .field, durationTicks: 18, inputs: [:], outputs: [.flowers: 2, .honey: 2, .wax: 1, .candle: 2])
-        case AppleOrchard.objectId: return WorkCycle(kind: .field, durationTicks: 22, inputs: [:], outputs: [.apple: 3])
-        case Chicken.objectId: return WorkCycle(kind: .animal, durationTicks: 15, inputs: [:], outputs: [.eggs: 2, .chicken: 1])
+        case Spices.objectId: return FieldCropChoice.spices.cycle(durationTicks: 24)
+        // Cvijeće: bazni ciklus; stvarni izlaz u FlowerFarmRules (košnice + svijeće od voska).
+        case Flower.objectId: return WorkCycle(kind: .field, durationTicks: 18, inputs: [:], outputs: [.flowers: 2, .candle: 4])
+        case AppleOrchard.objectId: return FieldCropChoice.apple.cycle(durationTicks: 22)
+        // Stroj za vosak: med → vosak (svijeće se rade na farmi cvijeća).
+        case CandleShop.objectId: return WorkCycle(kind: .food, durationTicks: 14, inputs: [.honey: 2], outputs: [.wax: 2])
+        // Krave / koze → sir + meso; kokoši → jaja + meso; ovce → vuna + meso.
+        case Chicken.objectId: return WorkCycle(kind: .animal, durationTicks: 15, inputs: [:], outputs: [.eggs: 2, .meat: 1])
         case Pig.objectId: return WorkCycle(kind: .animal, durationTicks: 22, inputs: [:], outputs: [.meat: 2, .sausages: 1])
-        case Cow.objectId: return WorkCycle(kind: .animal, durationTicks: 20, inputs: [:], outputs: [.milk: 2, .cheese: 1, .leather: 1])
-        case Sheep.objectId: return WorkCycle(kind: .animal, durationTicks: 18, inputs: [:], outputs: [.wool: 2, .milk: 1])
+        case Cow.objectId: return WorkCycle(kind: .animal, durationTicks: 20, inputs: [:], outputs: [.cheese: 2, .meat: 1])
+        case Goat.objectId: return WorkCycle(kind: .animal, durationTicks: 18, inputs: [:], outputs: [.cheese: 2, .meat: 1])
+        case Sheep.objectId: return WorkCycle(kind: .animal, durationTicks: 18, inputs: [:], outputs: [.wool: 2, .meat: 1])
         // Hrana
         case Food.objectId: return WorkCycle(kind: .food, durationTicks: 12, inputs: [:], outputs: [.food: 2])
         case Windmill.objectId: return WorkCycle(kind: .food, durationTicks: 10, inputs: [.wheat: 2], outputs: [.flour: 2])
         case Bakery.objectId: return WorkCycle(kind: .food, durationTicks: 12, inputs: [.flour: 2], outputs: [.bread: 6])
         case Granary.objectId: return WorkCycle(kind: .food, durationTicks: 15, inputs: [.wheat: 3], outputs: [.food: 3])
+        // Pivovara: hmelj → pivo (konzumiraju krčma / hotel).
         case Brewery.objectId: return WorkCycle(kind: .food, durationTicks: 10, inputs: [.hop: 2], outputs: [.beer: 2])
         case Distillery.objectId: return WorkCycle(kind: .food, durationTicks: 20, inputs: [.corn: 2], outputs: [.spirits: 1])
+        // Vinarija: grožđe → vino (konzumiraju hotel / krčma).
         case WineCellar.objectId: return WorkCycle(kind: .food, durationTicks: 30, inputs: [.grapes: 2], outputs: [.wine: 1])
         case Tavern.objectId: return WorkCycle(kind: .food, durationTicks: 6, inputs: [.beer: 1], outputs: [.gold: 2])
-        case Canteen.objectId: return WorkCycle(kind: .food, durationTicks: 12, inputs: [.corn: 2, .eggs: 1], outputs: [.food: 5])
+        case Hotel.objectId: return WorkCycle(kind: .food, durationTicks: 8, inputs: [.beer: 1], outputs: [.gold: 3])
+        // Zalogajnica (restoran): pivo ili vino → zlato.
+        case Canteen.objectId: return WorkCycle(kind: .food, durationTicks: 8, inputs: [.beer: 1], outputs: [.gold: 2])
         // Resursi
         case Iron.objectId: return WorkCycle(kind: .resource, durationTicks: 12, inputs: [:], outputs: [.iron: 2])
         case Stone.objectId: return WorkCycle(kind: .resource, durationTicks: 10, inputs: [:], outputs: [.stone: 3])
@@ -152,7 +171,7 @@ enum WorkCycleCatalog {
         case Bow.objectId: return WorkCycle(kind: .weapon, durationTicks: 15, inputs: [.wood: 1], outputs: [.bow: 1])
         case Spear.objectId: return WorkCycle(kind: .weapon, durationTicks: 12, inputs: [.wood: 1], outputs: [.spear: 1])
         case Leather.objectId: return WorkCycle(kind: .weapon, durationTicks: 20, inputs: [:], outputs: [.leather: 1])
-        // Štala: štalar uzgaja konje i drži ih u njoj
+        // Štala: štalar uzgaja konje (treba hranu: lucerna / sijeno / hmelj).
         case Stable.objectId: return WorkCycle(kind: .animal, durationTicks: 40, inputs: [:], outputs: [.horse: 1])
         default: return nil
         }

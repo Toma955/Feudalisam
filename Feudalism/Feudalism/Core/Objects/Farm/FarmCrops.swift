@@ -60,7 +60,7 @@ enum Flower: PlaceableSceneKitObject {
         return GameObject(id: objectId, name: "Cvijeće", category: .farme, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? {
-        FarmYard.makeNode(name: "flower", crop: .flowers)
+        FarmYard.makeNode(name: "flower", crop: .flowers, hivePlots: [], makesCandles: true)
     }
     static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool { true }
 }

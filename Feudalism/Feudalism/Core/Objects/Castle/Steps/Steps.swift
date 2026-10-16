@@ -2,7 +2,8 @@
 //  Steps.swift
 //  Feudalism
 //
-//  Trokutasti "stepenice" oblik za Dvor → Stepenice (solo).
+//  Kamene stepenice: klik uz zid, vuči ravno — skale se spuštaju dok zadnja
+//  ne dotakne tlo. 1 kamen po skali.
 //
 
 import Foundation
@@ -13,10 +14,13 @@ enum Steps: PlaceableSceneKitObject {
     static let objectId = "object_steps"
     static let displayCode = "S"
 
+    static let defaultStepCount = ObjectDimensions.hugeWall.heightCells
+    static var defaultClimbHeight: CGFloat { MapScale.meters(defaultStepCount) }
+
     static var gameObject: GameObject {
         GameObject(
             id: objectId,
-            name: "Steps",
+            name: "Stepenice",
             category: .dvorac,
             width: 1,
             height: 1,
@@ -25,15 +29,84 @@ enum Steps: PlaceableSceneKitObject {
         )
     }
 
-    /// 1 ćelija = 1 metar.
-    private static var baseSize: CGFloat { MapScale.objectCubeWorldUnits }
-    private static var shapeHeight: CGFloat { MapScale.meters(ObjectDimensions.steps.heightCells) }
+    private static var cellSize: CGFloat { MapScale.objectCubeWorldUnits }
 
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? {
+        makeNode(stepCount: defaultStepCount, climbHeight: defaultClimbHeight)
+    }
+
+    /// Cijeli niz u jednoj ćeliji (ghost / katalog). −Z = vrh (zid), +Z = dno.
+    static func makeNode(stepCount: Int, climbHeight: CGFloat) -> SCNNode {
         let container = SCNNode()
         container.name = "steps"
+        let n = max(2, stepCount)
+        let totalH = max(1, climbHeight)
+        let full = cellSize * 0.94
+        let treadDepth = full / CGFloat(n)
+
+        for i in 0..<n {
+            let topY = totalH * CGFloat(n - i) / CGFloat(n)
+            let bottomY: CGFloat = 0
+            let height = max(0.08, topY - bottomY)
+            let zCenter = -full * 0.5 + (CGFloat(i) + 0.5) * treadDepth
+            let box = SCNBox(width: full, height: height, length: treadDepth * 0.96, chamferRadius: 0.02)
+            let node = SCNNode(geometry: box)
+            node.name = "step_\(i)"
+            node.position = SCNVector3(0, height * 0.5, zCenter)
+            container.addChildNode(node)
+        }
+        _ = reapplyTexture(to: container)
+        return container
+    }
+
+    /// Jedna skala u nizu: `index` 0 = uz zid (najviša), `total-1` = na tlu.
+    /// Model: −Z prema zidu. Vrh ploče = visina hoda na toj skali.
+    static func makeSingleStepNode(index: Int, total: Int, climbHeight: CGFloat) -> SCNNode {
+        let root = SCNNode()
+        root.name = "step_cell"
+        let n = max(1, total)
+        let i = min(max(0, index), n - 1)
+        let totalH = max(1, climbHeight)
+        let topY = totalH * CGFloat(n - i) / CGFloat(n)
+        let height = max(0.1, topY)
+        let full = cellSize * 0.92
+        let tread = SCNBox(width: full, height: height, length: full * 0.88, chamferRadius: 0.02)
+        let node = SCNNode(geometry: tread)
+        node.name = "step_block"
+        node.position = SCNVector3(0, height * 0.5, 0)
+        root.addChildNode(node)
+        // Rub ploče (gazište) — malo svjetliji osjećaj „prave” skale.
+        let nosing = SCNBox(width: full * 1.02, height: 0.06, length: full * 0.12, chamferRadius: 0.01)
+        let nose = SCNNode(geometry: nosing)
+        nose.name = "step_nose"
+        nose.position = SCNVector3(0, height - 0.02, full * 0.38)
+        root.addChildNode(nose)
+        _ = reapplyTexture(to: root)
+        return root
+    }
+
+    /// Visina hoda na skali `index` (0 = vrh uz zid).
+    static func walkHeight(index: Int, total: Int, climbHeight: CGFloat) -> CGFloat {
+        let n = max(1, total)
+        let i = min(max(0, index), n - 1)
+        return max(0, climbHeight) * CGFloat(n - i) / CGFloat(n)
+    }
+
+    static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool {
+        HugeWall.reapplyTexture(to: node, bundle: bundle)
+    }
+
+    static func oceanFloorOffset(seaDepth: CGFloat) -> CGFloat {
+        -max(0, seaDepth)
+    }
+
+    /// Trokutasti spoj za dijagonalne kutove zida.
+    static func makeDiagonalPrismNode() -> SCNNode {
+        let container = SCNNode()
+        container.name = "steps_diag"
+        let baseSize = cellSize
+        let shapeHeight: CGFloat = 1
         let h = baseSize / 2
-        // Baza je 1x1 ćelija presječena dijagonalom kut-kut: A(-,-), B(+,-), C(-,+).
         let a = SCNVector3(-h, 0, -h)
         let b = SCNVector3(h, 0, -h)
         let c = SCNVector3(-h, 0, h)
@@ -75,16 +148,12 @@ enum Steps: PlaceableSceneKitObject {
             }
         }
 
-        // Base + top
         addTri(a, mapTopBottom(a), c, mapTopBottom(c), b, mapTopBottom(b), topBottom: true)
         addTri(at, mapTopBottom(at), bt, mapTopBottom(bt), ct, mapTopBottom(ct), topBottom: true)
-        // Vertical side AB
         addTri(a, mapSideX(a), b, mapSideX(b), bt, mapSideX(bt), topBottom: false)
         addTri(a, mapSideX(a), bt, mapSideX(bt), at, mapSideX(at), topBottom: false)
-        // Vertical side BC (diagonal in cell)
         addTri(b, mapSideDiag(b), c, mapSideDiag(c), ct, mapSideDiag(ct), topBottom: false)
         addTri(b, mapSideDiag(b), ct, mapSideDiag(ct), bt, mapSideDiag(bt), topBottom: false)
-        // Vertical side CA
         addTri(c, mapSideZ(c), a, mapSideZ(a), at, mapSideZ(at), topBottom: false)
         addTri(c, mapSideZ(c), at, mapSideZ(at), ct, mapSideZ(ct), topBottom: false)
 
@@ -96,13 +165,7 @@ enum Steps: PlaceableSceneKitObject {
         let prismNode = SCNNode(geometry: prism)
         prismNode.name = "steps_prism"
         container.addChildNode(prismNode)
-
-        _ = reapplyTexture(to: container, bundle: bundle)
+        _ = reapplyTexture(to: container)
         return container
-    }
-
-    static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool {
-        // Reuse wall material setup for consistent look.
-        HugeWall.reapplyTexture(to: node, bundle: bundle)
     }
 }

@@ -97,6 +97,22 @@ enum SoldierType: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// Napadačka moć (katalog Vojska / borba).
+    var attackPower: Int {
+        switch self {
+        case .archer: return 12
+        case .spearman: return 14
+        case .armoredArcher: return 13
+        case .swordsman: return 18
+        case .shieldSpearman: return 16
+        case .shieldSwordsman: return 20
+        case .heavyInfantry: return 24
+        case .mountedArcher: return 15
+        case .lancer: return 26
+        case .knight: return 30
+        }
+    }
+
     var speedText: String {
         switch speedFactor {
         case 1.6...: return "najbrži (konj)"

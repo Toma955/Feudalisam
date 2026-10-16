@@ -176,8 +176,8 @@ extension GameState {
             state.worker = .walking(ticksLeft: left)
             guard state.progress >= need else { return }
             // Berba gotova — tek sada spremi proizvod i nosi u skladište.
-            state.pendingOutputs = cycle.outputs
-            state.haulGood = cycle.outputs.keys.sorted { $0.rawValue < $1.rawValue }.first
+            state.pendingOutputs = resolveFieldHarvestOutputs(farm: farm, cycle: cycle, state: &state, faction: faction)
+            state.haulGood = state.pendingOutputs.keys.sorted { $0.rawValue < $1.rawValue }.first
             state.progress = 0
             recallFieldWorkerHome(farm: farm, personId: person.id)
             state.worker = .inside
@@ -289,6 +289,31 @@ extension GameState {
         if season == .autumn {
             state.progress = min(state.progress, need)
         }
+    }
+
+    /// Cvijeće: vosak se troši za svijeće; bez voska ostaju cvijeće / med.
+    private func resolveFieldHarvestOutputs(
+        farm: Placement,
+        cycle: WorkCycle,
+        state: inout BuildingState,
+        faction: String
+    ) -> [Good: Int] {
+        guard farm.objectId == Flower.objectId else { return cycle.outputs }
+        let planned = FlowerFarmRules.cycle(state: state)
+        var outputs = planned.outputs
+        let waxNeed = planned.inputs[.wax] ?? 0
+        if waxNeed > 0 {
+            if goodAmount(.wax, of: faction) >= waxNeed {
+                addGood(.wax, -waxNeed, to: faction)
+                state.waitingForInput = false
+            } else {
+                outputs.removeValue(forKey: .candle)
+                state.waitingForInput = true
+            }
+        } else {
+            state.waitingForInput = false
+        }
+        return outputs
     }
 
     private func tryDeliverFieldHarvest(

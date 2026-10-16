@@ -32,6 +32,87 @@ struct RealmSeat: Equatable, Codable {
     var kingAlive: Bool
     /// Igrač može poslati ovog kralja klikom na kartu.
     var isPlayerFaction: Bool
+    /// Kad je true, kralj sam bira nove točke oko dvorca. Isključeno = stoji (osim naredbe).
+    var wandersRandomly: Bool
+
+    /// Tlocrt kocke dvorca na karti (ćelije). Unutra se ne gradi.
+    var castleFootprint: (row: Int, col: Int, width: Int, height: Int) {
+        let w = ObjectDimensions.castle.cellWidth
+        let h = ObjectDimensions.castle.cellHeight
+        let row0 = Int(floor(castleRow - Double(h) / 2.0 + 0.5))
+        let col0 = Int(floor(castleCol - Double(w) / 2.0 + 0.5))
+        return (row0, col0, w, h)
+    }
+
+    func castleContains(row: Int, col: Int) -> Bool {
+        let fp = castleFootprint
+        return row >= fp.row && row < fp.row + fp.height
+            && col >= fp.col && col < fp.col + fp.width
+    }
+
+    func castleOverlaps(row: Int, col: Int, width: Int, height: Int) -> Bool {
+        let fp = castleFootprint
+        let r1 = row + max(1, height)
+        let c1 = col + max(1, width)
+        return row < fp.row + fp.height && r1 > fp.row
+            && col < fp.col + fp.width && c1 > fp.col
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, realmIds, displayName, colorHex, castleRow, castleCol
+        case kingRow, kingCol, destinationRow, destinationCol, patrolIndex
+        case pauseRemaining, walkPhase, facing, kingHealthPercent, kingAlive
+        case isPlayerFaction, wandersRandomly
+    }
+
+    init(
+        id: String, realmIds: [String], displayName: String, colorHex: String,
+        castleRow: Double, castleCol: Double, kingRow: Double, kingCol: Double,
+        destinationRow: Int, destinationCol: Int, patrolIndex: Int, pauseRemaining: Double,
+        walkPhase: Double, facing: Double, kingHealthPercent: Double, kingAlive: Bool,
+        isPlayerFaction: Bool, wandersRandomly: Bool = true
+    ) {
+        self.id = id
+        self.realmIds = realmIds
+        self.displayName = displayName
+        self.colorHex = colorHex
+        self.castleRow = castleRow
+        self.castleCol = castleCol
+        self.kingRow = kingRow
+        self.kingCol = kingCol
+        self.destinationRow = destinationRow
+        self.destinationCol = destinationCol
+        self.patrolIndex = patrolIndex
+        self.pauseRemaining = pauseRemaining
+        self.walkPhase = walkPhase
+        self.facing = facing
+        self.kingHealthPercent = kingHealthPercent
+        self.kingAlive = kingAlive
+        self.isPlayerFaction = isPlayerFaction
+        self.wandersRandomly = wandersRandomly
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        realmIds = try c.decode([String].self, forKey: .realmIds)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        colorHex = try c.decode(String.self, forKey: .colorHex)
+        castleRow = try c.decode(Double.self, forKey: .castleRow)
+        castleCol = try c.decode(Double.self, forKey: .castleCol)
+        kingRow = try c.decode(Double.self, forKey: .kingRow)
+        kingCol = try c.decode(Double.self, forKey: .kingCol)
+        destinationRow = try c.decode(Int.self, forKey: .destinationRow)
+        destinationCol = try c.decode(Int.self, forKey: .destinationCol)
+        patrolIndex = try c.decode(Int.self, forKey: .patrolIndex)
+        pauseRemaining = try c.decode(Double.self, forKey: .pauseRemaining)
+        walkPhase = try c.decode(Double.self, forKey: .walkPhase)
+        facing = try c.decode(Double.self, forKey: .facing)
+        kingHealthPercent = try c.decode(Double.self, forKey: .kingHealthPercent)
+        kingAlive = try c.decode(Bool.self, forKey: .kingAlive)
+        isPlayerFaction = try c.decode(Bool.self, forKey: .isPlayerFaction)
+        wandersRandomly = try c.decodeIfPresent(Bool.self, forKey: .wandersRandomly) ?? true
+    }
 }
 
 /// Što scena crta, bez SwiftUI osvježavanja svaki kadar.
@@ -51,14 +132,37 @@ struct KingRenderSnapshot: Equatable {
 
 /// Hod kraljeva. Scena čita snapshot; mutacije idu s glavne niti.
 final class RealmSeatRuntime {
-    private(set) var seats: [RealmSeat] = []
+    private var _seats: [RealmSeat] = []
     private var snapshots: [KingRenderSnapshot] = []
-    private let lock = NSLock()
+    /// Štiti `_seats` i `snapshots` — scena / pathfind čitaju dok timer piše.
+    /// Recursive: `blocksCell` može ponovno ući u `seats` dok se mutira.
+    private let lock = NSRecursiveLock()
     private var timer: Timer?
     private var advancing = false
     private let speedCellsPerSecond = 1.35
     /// Ćelija je zatvorena postavljenim objektom. Vrata vraćaju false.
     var blocksCell: ((Int, Int) -> Bool)?
+
+    /// Uvijek kopija — ne dijeli buffer s mutacijom u `advance`.
+    var seats: [RealmSeat] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _seats
+    }
+
+    private func replaceSeats(_ next: [RealmSeat]) {
+        lock.lock()
+        _seats = next
+        lock.unlock()
+    }
+
+    private func mutateSeat(where match: (RealmSeat) -> Bool, _ body: (inout RealmSeat) -> Void) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let i = _seats.firstIndex(where: match) else { return false }
+        body(&_seats[i])
+        return true
+    }
 
     func copySnapshots() -> [KingRenderSnapshot] {
         lock.lock()
@@ -70,7 +174,7 @@ final class RealmSeatRuntime {
         timer?.invalidate()
         timer = nil
         advancing = false
-        seats = []
+        replaceSeats([])
         publish()
     }
 
@@ -105,7 +209,7 @@ final class RealmSeatRuntime {
         let next = randomWanderTarget(for: seat, rows: rows, cols: cols)
         seat.destinationRow = next.row
         seat.destinationCol = next.col
-        seats = [seat]
+        replaceSeats([seat])
         publish()
         startWalk(rows: rows, cols: cols, animate: animate)
     }
@@ -120,7 +224,7 @@ final class RealmSeatRuntime {
         let centerRow = rows / 2
         let centerCol = cols / 2
         let radius = max(6, min(rows, cols) / 5)
-        seats = keys.enumerated().map { index, key in
+        var spawned = keys.enumerated().map { index, key in
             let members = grouped[key] ?? []
             let point: (row: Int, col: Int) = index < startPositions.count
                 ? (min(max(2, startPositions[index].row), rows - 3), min(max(2, startPositions[index].col), cols - 3))
@@ -149,11 +253,12 @@ final class RealmSeatRuntime {
                 isPlayerFaction: player
             )
         }
-        for i in seats.indices {
-            let next = randomWanderTarget(for: seats[i], rows: rows, cols: cols)
-            seats[i].destinationRow = next.row
-            seats[i].destinationCol = next.col
+        for i in spawned.indices {
+            let next = randomWanderTarget(for: spawned[i], rows: rows, cols: cols)
+            spawned[i].destinationRow = next.row
+            spawned[i].destinationCol = next.col
         }
+        replaceSeats(spawned)
         publish()
         startWalk(rows: rows, cols: cols, animate: animate)
     }
@@ -169,19 +274,21 @@ final class RealmSeatRuntime {
     }
 
     func restorePlayerKing(row: Double, col: Double, health: Double, alive: Bool) {
-        guard let i = seats.firstIndex(where: { $0.isPlayerFaction }) else { return }
-        seats[i].kingRow = row
-        seats[i].kingCol = col
-        seats[i].kingHealthPercent = health
-        seats[i].kingAlive = alive
-        seats[i].destinationRow = min(max(0, Int(row.rounded())), Int(row.rounded()))
-        seats[i].destinationCol = min(max(0, Int(col.rounded())), Int(col.rounded()))
-        seats[i].pauseRemaining = 0
+        let ok = mutateSeat(where: { $0.isPlayerFaction }) { seat in
+            seat.kingRow = row
+            seat.kingCol = col
+            seat.kingHealthPercent = health
+            seat.kingAlive = alive
+            seat.destinationRow = min(max(0, Int(row.rounded())), Int(row.rounded()))
+            seat.destinationCol = min(max(0, Int(col.rounded())), Int(col.rounded()))
+            seat.pauseRemaining = 0
+        }
+        guard ok else { return }
         publish()
     }
 
     func restoreSeats(_ list: [RealmSeat]) {
-        seats = list
+        replaceSeats(list)
         publish()
     }
 
@@ -206,22 +313,49 @@ final class RealmSeatRuntime {
 
     /// Pošalji kralja bilo koje frakcije na ćeliju (AI ili igrač).
     func moveKing(factionId: String, toRow row: Int, col: Int, rows: Int, cols: Int) {
-        guard let i = seats.firstIndex(where: { $0.id == factionId && $0.kingAlive }) else { return }
         let targetRow = min(max(1, row), rows - 2)
         let targetCol = min(max(1, col), cols - 2)
         guard !cellBlocksPassage(targetRow, targetCol) else { return }
-        seats[i].pauseRemaining = 0
-        seats[i].destinationRow = targetRow
-        seats[i].destinationCol = targetCol
+        _ = mutateSeat(where: { $0.id == factionId && $0.kingAlive }) { seat in
+            seat.pauseRemaining = 0
+            seat.destinationRow = targetRow
+            seat.destinationCol = targetCol
+        }
+    }
+
+    /// Uključi / isključi nasumični hod kralja. Isključeno → stane na mjestu.
+    func setWandersRandomly(factionId: String, _ on: Bool, rows: Int, cols: Int) {
+        lock.lock()
+        guard let i = _seats.firstIndex(where: { $0.id == factionId && $0.kingAlive }) else {
+            lock.unlock()
+            return
+        }
+        _seats[i].wandersRandomly = on
+        if on {
+            let wander = randomWanderTarget(for: _seats[i], rows: rows, cols: cols)
+            _seats[i].destinationRow = wander.row
+            _seats[i].destinationCol = wander.col
+        } else {
+            _seats[i].destinationRow = Int(_seats[i].kingRow.rounded())
+            _seats[i].destinationCol = Int(_seats[i].kingCol.rounded())
+        }
+        lock.unlock()
+        publish()
     }
 
     /// Kralj je mrtav. Vraća sjedište koje treba izbaciti, jednom.
     func killKing(factionId: String) -> RealmSeat? {
-        guard let i = seats.firstIndex(where: { $0.id == factionId && $0.kingAlive }) else { return nil }
-        seats[i].kingHealthPercent = 0
-        seats[i].kingAlive = false
+        lock.lock()
+        guard let i = _seats.firstIndex(where: { $0.id == factionId && $0.kingAlive }) else {
+            lock.unlock()
+            return nil
+        }
+        _seats[i].kingHealthPercent = 0
+        _seats[i].kingAlive = false
+        let dead = _seats[i]
+        lock.unlock()
         publish()
-        return seats[i]
+        return dead
     }
 
     private func advance(dt: Double, rows: Int, cols: Int) {
@@ -231,7 +365,9 @@ final class RealmSeatRuntime {
         advancing = true
         defer { advancing = false }
 
-        var next = seats
+        lock.lock()
+        var next = _seats
+        lock.unlock()
         var changed = false
         for i in next.indices {
             guard next[i].kingAlive else { continue }
@@ -241,10 +377,15 @@ final class RealmSeatRuntime {
             let dRow = targetRow - seat.kingRow
             let dCol = targetCol - seat.kingCol
             if hypot(dRow, dCol) < 0.12 {
-                let wander = randomWanderTarget(for: seat, rows: rows, cols: cols)
-                seat.destinationRow = wander.row
-                seat.destinationCol = wander.col
-                seat.patrolIndex += 1
+                if seat.wandersRandomly {
+                    let wander = randomWanderTarget(for: seat, rows: rows, cols: cols)
+                    seat.destinationRow = wander.row
+                    seat.destinationCol = wander.col
+                    seat.patrolIndex += 1
+                } else {
+                    next[i] = seat
+                    continue
+                }
             }
             let aimRow = Double(seat.destinationRow) - seat.kingRow
             let aimCol = Double(seat.destinationCol) - seat.kingCol
@@ -262,15 +403,18 @@ final class RealmSeatRuntime {
             if let slid = slideAroundObjects(fromRow: seat.kingRow, fromCol: seat.kingCol, toRow: nextRow, toCol: nextCol) {
                 seat.kingRow = slid.row
                 seat.kingCol = slid.col
-            } else {
+            } else if seat.wandersRandomly {
                 let wander = randomWanderTarget(for: seat, rows: rows, cols: cols)
                 seat.destinationRow = wander.row
                 seat.destinationCol = wander.col
+            } else {
+                seat.destinationRow = Int(seat.kingRow.rounded())
+                seat.destinationCol = Int(seat.kingCol.rounded())
             }
             next[i] = seat
             changed = true
         }
-        seats = next
+        replaceSeats(next)
         if changed { publish() }
     }
 
@@ -343,7 +487,9 @@ final class RealmSeatRuntime {
     }
 
     private func publish() {
-        let seatsCopy = seats
+        lock.lock()
+        let seatsCopy = _seats
+        lock.unlock()
         let next = seatsCopy.map { seat in
             KingRenderSnapshot(
                 factionId: seat.id,
@@ -370,7 +516,13 @@ extension GameState {
     func spawnRealmSeatsIfNeeded(animated: Bool = true) {
         guard !isMapEditorMode, isLevelReady, !isShowingMainMenu, realmSeats.seats.isEmpty else { return }
         realmSeats.blocksCell = { [weak self] row, col in
-            self?.mapLogic.blocksPassage(.surface, row: row, col: col) ?? true
+            guard let self else { return true }
+            // Dvorac nije Placement na mapi — tlocrt kocke ipak zatvara hod.
+            if self.realmSeats.seats.contains(where: { $0.castleContains(row: row, col: col) }) {
+                return true
+            }
+            // Zgrade + neprohodan teren (rijeka, jezero, more, močvara).
+            return self.mapLogic.movementCost(.surface, row: row, col: col) == nil
         }
         if isSoloMode {
             let realm = realms.first { $0.id == playerRealmId } ?? realms.first ?? Realm(name: "Igrač", colorHex: "2E86AB", lordType: .human)
@@ -407,12 +559,32 @@ extension GameState {
         campaignResult = nil
         factionDefeatNotice = nil
         peopleCount = 0
+        aiNextThinkTurn = [:]
         AudioManager.shared.stopFireLoop()
     }
 
     func movePlayerKing(toRow row: Int, col: Int) {
-        guard !isGamePaused, !isMapEditorMode, isLevelReady else { return }
+        guard !isGamePaused, !isMapEditorMode, isLevelReady, !isSandboxAIPlaying else { return }
         realmSeats.movePlayerKing(toRow: row, col: col, rows: gameMap.rows, cols: gameMap.cols)
+    }
+
+    /// Je li igračev kralj u nasumičnom hodu.
+    var playerKingWandersRandomly: Bool {
+        let seats = realmSeats.seats
+        return seats.first(where: { $0.isPlayerFaction })?.wandersRandomly ?? true
+    }
+
+    /// Rand: uključi / isključi nasumično šetanje igračevog kralja.
+    func togglePlayerKingRandomWalk() {
+        guard !isGamePaused, !isMapEditorMode, isLevelReady, !isSandboxAIPlaying,
+              let seat = realmSeats.seats.first(where: { $0.isPlayerFaction && $0.kingAlive }) else { return }
+        realmSeats.setWandersRandomly(
+            factionId: seat.id,
+            !seat.wandersRandomly,
+            rows: gameMap.rows,
+            cols: gameMap.cols
+        )
+        objectWillChange.send()
     }
 
     func moveKing(factionId: String, toRow row: Int, col: Int) {

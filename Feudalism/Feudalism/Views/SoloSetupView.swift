@@ -26,7 +26,7 @@ private enum SoloSetupPage {
 
 private let stepperButtonSize: CGFloat = 40
 private let resourceStep: Int = 25
-private let resourceMax: Int = 9999
+private let resourceMax: Int = GameLimits.maxGold
 
 struct SoloSetupView: View {
     @EnvironmentObject private var gameState: GameState
@@ -34,21 +34,24 @@ struct SoloSetupView: View {
     @Binding var showResources: Bool
     @Binding var showPersona: Bool
     var importTick: Int = 0
+    /// Ako nije nil — eksperimentalna partija (mapa + resursi; osoba i snimanje su fiksirani).
+    var experimentLordId: String? = nil
     @State private var selected: SoloMapChoice?
     @State private var catalogRevision = 0
+    @State private var entryToDelete: MapCatalogEntry?
     @State private var page: SoloSetupPage = .maps
     @State private var loadProgress: Double = 0
     @State private var preparedMap: GameMap?
     @State private var preparedFromFile = false
     @State private var preparedUnderground: [Placement] = []
     @State private var loadToken = UUID()
-    @State private var initialGold: Int = 0
-    @State private var initialWood: Int = 0
-    @State private var initialIron: Int = 0
-    @State private var initialStone: Int = 0
-    @State private var initialFood: Int = 0
-    @State private var initialHop: Int = 0
-    @State private var initialHay: Int = 0
+    @State private var initialGold: Int = StartingResources.soloBasic.gold
+    @State private var initialWood: Int = StartingResources.soloBasic.wood
+    @State private var initialIron: Int = StartingResources.soloBasic.iron
+    @State private var initialStone: Int = StartingResources.soloBasic.stone
+    @State private var initialFood: Int = StartingResources.soloBasic.food
+    @State private var initialHop: Int = StartingResources.soloBasic.hop
+    @State private var initialHay: Int = StartingResources.soloBasic.hay
     @State private var initialChicken: Int = 0
     @State private var initialEggs: Int = 0
     @State private var initialCorn: Int = 0
@@ -56,7 +59,7 @@ struct SoloSetupView: View {
     @State private var initialMeat: Int = 0
     @State private var initialCheese: Int = 0
     @State private var initialBeer: Int = 0
-    @State private var initialApple: Int = 0
+    @State private var initialApple: Int = StartingResources.soloBasic.apple
     @State private var initialBanana: Int = 0
     @State private var initialHoney: Int = 0
     @State private var initialCandle: Int = 0
@@ -73,76 +76,112 @@ struct SoloSetupView: View {
     @State private var initialCrossbow: Int = 0
     @State private var initialMace: Int = 0
     @State private var initialBowAndSparrow: Int = 0
-    @State private var showRecordings = false
+    @State private var barSelection: SoloSetupBarItem = .maps
+    @State private var resourcePreset: SoloResourcePreset = .basic
 
     private let cardSide: CGFloat = 96
 
-    private var canStart: Bool { preparedMap != nil && loadProgress >= 0.999 }
+    /// Pokreni samo kad je mapa stvarno učitana do kraja (animacija 100 %).
+    private var canStart: Bool { preparedMap != nil && loadProgress >= 1 }
+
+    private var isExperimentSetup: Bool { experimentLordId != nil }
+
+    private var barHiddenItems: Set<SoloSetupBarItem> {
+        isExperimentSetup ? [.persona, .record] : []
+    }
 
     private var resolvedPage: SoloSetupPage {
-        if showPersona { return .persona }
-        if showResources { return .resources }
-        return .maps
+        switch barSelection {
+        case .back, .maps, .record, .start: return .maps
+        case .resources: return .resources
+        case .persona: return isExperimentSetup ? .maps : .persona
+        }
     }
 
     var body: some View {
-        Group {
-            if showRecordings {
-                VStack(spacing: 10) {
-                    HStack {
-                        Button {
-                            showRecordings = false
-                        } label: {
-                            Label(L("menu_back"), systemImage: "chevron.backward")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(.white)
-                        }
-                        .buttonStyle(.plain)
-                        Spacer()
-                    }
-                    MatchHistoryView()
-                        .environmentObject(gameState)
-                }
-            } else {
-                setupBody
-            }
-        }
+        setupBody
         .padding(.horizontal, 22)
         .padding(.top, 16)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             loadDefaultsFromFile()
+            if let lordId = experimentLordId {
+                gameState.sandboxPersonaLordId = lordId
+                gameState.recordThisMatch = true
+                showPersona = false
+                if barSelection == .persona { barSelection = .maps }
+            }
+            syncBindingsFromBar()
             page = resolvedPage
         }
         .onDisappear { loadToken = UUID() }
         .onChange(of: showResources) { open in
-            if open { showPersona = false }
+            if open {
+                showPersona = false
+                barSelection = .resources
+            } else if barSelection == .resources {
+                barSelection = .maps
+            }
             page = resolvedPage
         }
         .onChange(of: showPersona) { open in
-            if open { showResources = false }
+            if open {
+                showResources = false
+                barSelection = .persona
+            } else if barSelection == .persona {
+                barSelection = .maps
+            }
             page = resolvedPage
         }
         .onChange(of: importTick) { tick in
             if tick > 0 { importMap() }
         }
+        .alert("Izbrisati mapu?", isPresented: Binding(
+            get: { entryToDelete != nil },
+            set: { if !$0 { entryToDelete = nil } }
+        )) {
+            Button("Odustani", role: .cancel) {
+                entryToDelete = nil
+            }
+            Button("Izbriši", role: .destructive) {
+                if let entry = entryToDelete {
+                    deleteSoloMap(entry)
+                    entryToDelete = nil
+                }
+            }
+        } message: {
+            if let entry = entryToDelete {
+                Text("Mapa „\(entry.displayName)” (\(entry.side)×\(entry.side)) bit će trajno izbrisana.")
+            }
+        }
     }
 
     private var setupBody: some View {
         VStack(spacing: 12) {
+            if isExperimentSetup {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Eksperiment — izaberi mapu")
+                        .font(.custom("Georgia", size: 18))
+                        .foregroundStyle(.white.opacity(0.95))
+                    Text("Ovo je katalog mapa, ne snimka partije. Zatim resursi → Pokreni.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.65))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             Group {
                 switch page {
                 case .maps:
-                    HStack(alignment: .top, spacing: 10) {
-                        ForEach(MapSizePreset.allCases) { preset in
-                            sizeColumn(preset)
-                        }
-                    }
+                    mapsPage
                 case .resources:
                     resourcesSection
                 case .persona:
-                    personaSection
+                    if isExperimentSetup {
+                        mapsPage
+                    } else {
+                        personaSection
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -150,29 +189,106 @@ struct SoloSetupView: View {
         }
     }
 
-    private var bottomBar: some View {
-        HStack(spacing: 16) {
-            Spacer(minLength: 0)
-            nazadButton
-            MatchRecordBar { showRecordings = true }
-            pokreniButton
-            Spacer(minLength: 0)
+    private var mapsPage: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text(LocalizedStrings.string(for: "solo_maps", language: gameState.appLanguage))
+                    .font(.custom("Georgia", size: 22))
+                    .foregroundStyle(.white.opacity(0.98))
+                Spacer(minLength: 0)
+                Button {
+                    importMap()
+                } label: {
+                    Label(L("solo_import_map"), systemImage: "square.and.arrow.down")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            HStack(alignment: .top, spacing: 10) {
+                ForEach(MapSizePreset.allCases) { preset in
+                    sizeColumn(preset)
+                }
+            }
         }
     }
 
-    private var nazadButton: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.28)) { isPresented = false }
-        } label: {
-            Label(L("menu_back"), systemImage: "chevron.backward")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.white)
-                .frame(minWidth: 100, minHeight: 44)
-                .background(Color.black.opacity(0.55))
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    private var bottomBar: some View {
+        SoloSetupBottomBar(
+            selection: barSelection,
+            recordingOn: gameState.recordThisMatch,
+            canStart: canStart,
+            loadProgress: loadProgress,
+            iconSize: 40,
+            hiddenItems: barHiddenItems
+        ) { item in
+            selectBarItem(item)
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("solo_nazad")
+    }
+
+    private func syncBindingsFromBar() {
+        showResources = (barSelection == .resources)
+        showPersona = !isExperimentSetup && (barSelection == .persona)
+    }
+
+    private func selectBarItem(_ item: SoloSetupBarItem) {
+        switch item {
+        case .back:
+            withAnimation(.easeInOut(duration: 0.28)) { isPresented = false }
+        case .record:
+            guard !isExperimentSetup else { return }
+            gameState.recordThisMatch.toggle()
+            if gameState.recordThisMatch, gameState.isLevelReady, !gameState.isShowingMainMenu {
+                MatchHistoryStore.shared.beginRecording(from: gameState)
+            }
+        case .start:
+            guard canStart else { return }
+            startSelected()
+        case .maps, .resources:
+            barSelection = item
+            syncBindingsFromBar()
+            page = resolvedPage
+        case .persona:
+            guard !isExperimentSetup else { return }
+            barSelection = item
+            syncBindingsFromBar()
+            page = resolvedPage
+        }
+    }
+
+    private func applyResourcePreset(_ preset: SoloResourcePreset) {
+        resourcePreset = preset
+        guard let pack = preset.resources else { return }
+        initialGold = pack.gold
+        initialWood = pack.wood
+        initialIron = pack.iron
+        initialStone = pack.stone
+        initialFood = pack.food
+        initialHop = pack.hop
+        initialHay = pack.hay
+        initialApple = pack.apple
+    }
+
+    private func chooseMap(_ choice: SoloMapChoice, preset: SoloResourcePreset) {
+        if preset == .manual {
+            applyResourcePreset(.basic)
+            resourcePreset = .manual
+            selectAndLoad(choice)
+            barSelection = .resources
+            syncBindingsFromBar()
+            page = .resources
+        } else {
+            applyResourcePreset(preset)
+            selectAndLoad(choice)
+            if barSelection != .maps {
+                barSelection = .maps
+                syncBindingsFromBar()
+                page = .maps
+            }
+        }
     }
 
     private func sizeColumn(_ preset: MapSizePreset) -> some View {
@@ -193,7 +309,8 @@ struct SoloSetupView: View {
                         mapCard(
                             title: entry.displayName,
                             choice: .catalog(entry.path),
-                            accessibilityId: "solo_map_\(entry.path)"
+                            accessibilityId: "solo_map_\(entry.path)",
+                            entry: entry
                         )
                     }
                 }
@@ -204,52 +321,96 @@ struct SoloSetupView: View {
         .id(catalogRevision)
     }
 
-    private func mapCard(title: String, choice: SoloMapChoice, accessibilityId: String) -> some View {
+    private func mapCard(
+        title: String,
+        choice: SoloMapChoice,
+        accessibilityId: String,
+        entry: MapCatalogEntry? = nil
+    ) -> some View {
         let isOn = selected == choice
-        return Button {
-            selectAndLoad(choice)
-        } label: {
-            VStack(spacing: 6) {
-                EmptyMapThumbnail()
-                    .frame(width: cardSide, height: cardSide)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(isOn ? Color.green : Color.white.opacity(0.22), lineWidth: isOn ? 3 : 1)
-                    )
-                Text(title)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .frame(width: cardSide)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(accessibilityId)
-        .help(title)
-    }
+        return VStack(spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+                Button {
+                    // Klik na mapu: odaberi mapu uz trenutni paket (ručno ostaje ručno).
+                    if resourcePreset == .manual {
+                        selectAndLoad(choice)
+                    } else {
+                        chooseMap(choice, preset: resourcePreset)
+                    }
+                } label: {
+                    EmptyMapThumbnail()
+                        .frame(width: cardSide, height: cardSide)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(isOn ? Color.green : Color.white.opacity(0.22), lineWidth: isOn ? 3 : 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(accessibilityId)
+                .help(title)
 
-    private var pokreniButton: some View {
-        Button(action: startSelected) {
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.gray.opacity(0.55))
-                    Capsule()
-                        .fill(Color.green)
-                        .frame(width: geo.size.width * loadProgress)
-                    Text(canStart ? "Pokreni" : "\(Int((loadProgress * 100).rounded()))%")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let entry {
+                    Button {
+                        entryToDelete = entry
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .frame(width: 26, height: 26)
+                            .background(Color.black.opacity(0.55), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .offset(x: 6, y: -6)
+                    .help("Izbriši mapu")
+                    .accessibilityIdentifier("solo_delete_\(entry.path)")
                 }
             }
-            .frame(width: 168, height: 44)
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.8))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(width: cardSide)
+
+            // Ispod mape: osnovni / bogati / ručni resursi.
+            HStack(spacing: 4) {
+                ForEach(SoloResourcePreset.allCases) { preset in
+                    Button {
+                        chooseMap(choice, preset: preset)
+                    } label: {
+                        Text(preset.title)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(isOn && resourcePreset == preset ? .black : .white.opacity(0.9))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 5)
+                            .frame(maxWidth: .infinity)
+                            .background(
+                                isOn && resourcePreset == preset ? Color.yellow : Color.white.opacity(0.12),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(preset.title)
+                }
+            }
+            .frame(width: max(cardSide, 118))
         }
-        .buttonStyle(.plain)
-        .disabled(!canStart)
-        .opacity(canStart ? 1 : 0.95)
-        .accessibilityIdentifier("solo_pokreni")
+    }
+
+    private func deleteSoloMap(_ entry: MapCatalogEntry) {
+        if case .catalog(let path) = selected, path == entry.path {
+            selected = nil
+            preparedMap = nil
+            preparedUnderground = []
+            preparedFromFile = false
+            loadProgress = 0
+            loadToken = UUID()
+        }
+        _ = gameState.deleteEditorMap(entry: entry)
+        catalogRevision += 1
     }
 
     private func selectAndLoad(_ choice: SoloMapChoice) {
@@ -276,14 +437,20 @@ struct SoloSetupView: View {
 
     private func finishLoad(map: GameMap?, fromFile: Bool, underground: [Placement], token: UUID) async {
         guard loadToken == token else { return }
-        if let map {
-            preparedMap = map
-            preparedFromFile = fromFile
-            preparedUnderground = underground
-            withAnimation(.easeOut(duration: 0.18)) { loadProgress = 1 }
-        } else {
-            preparedMap = nil
-            loadProgress = 0
+        await MainActor.run {
+            guard loadToken == token else { return }
+            if let map {
+                preparedFromFile = fromFile
+                preparedUnderground = underground
+                // Prvo 100 %, pa tek onda mapa — Pokreni se ne pali prije kraja animacije.
+                withAnimation(.easeOut(duration: 0.18)) { loadProgress = 1 }
+                preparedMap = map
+            } else {
+                preparedMap = nil
+                preparedUnderground = []
+                preparedFromFile = false
+                loadProgress = 0
+            }
         }
     }
 
@@ -347,23 +514,33 @@ struct SoloSetupView: View {
     private func startSelected() {
         guard canStart, let map = preparedMap else { return }
         AudioManager.shared.stopIntroSoundtrack()
-        gameState.startSandboxWithPreparedMap(
-            map: map,
-            loadedFromFile: preparedFromFile,
-            undergroundPlacements: preparedUnderground,
-            initialGold: initialGold,
-            initialWood: initialWood,
-            initialIron: initialIron,
-            initialStone: initialStone,
-            initialFood: initialFood,
-            initialHop: initialHop,
-            initialHay: initialHay
-        )
+        if let lordId = experimentLordId {
+            gameState.startExperimentWithPreparedMap(
+                profileId: lordId,
+                map: map,
+                loadedFromFile: preparedFromFile,
+                undergroundPlacements: preparedUnderground
+            )
+            TrainingSession.shared.pendingExperimentLordId = nil
+        } else {
+            gameState.startSandboxWithPreparedMap(
+                map: map,
+                loadedFromFile: preparedFromFile,
+                undergroundPlacements: preparedUnderground,
+                initialGold: initialGold,
+                initialWood: initialWood,
+                initialIron: initialIron,
+                initialStone: initialStone,
+                initialFood: initialFood,
+                initialHop: initialHop,
+                initialHay: initialHay
+            )
+        }
         gameState.enqueueOpeningSupplies(openingDrops())
         isPresented = false
     }
 
-    /// Redoslijed je isti kao na narudžbi. Nula se preskače. Zlatnici do 100 i 100 jabuka stižu na kraju.
+    /// Basic paket + eventualne izmjene iz panela Resursi (samo ova partija).
     private func openingDrops() -> [SupplyDrop] {
         var drops: [SupplyDrop] = []
         func add(_ icon: String, _ fallback: String, _ amount: Int, _ good: Good) {
@@ -397,8 +574,6 @@ struct SoloSetupView: View {
         add("spear_resource", "line.diagonal", initialSpear, .spear)
         add("sword_resource", "line.diagonal", initialSword, .sword)
         add("bow_and_sparrow_resouce", "arrow.up", initialBowAndSparrow, .bow)
-        add("gold", "dollarsign.circle.fill", max(0, 100 - max(0, initialGold)), .gold)
-        add("apple_resource", "apple.logo", 100, .apple)
         return drops
     }
 
@@ -461,25 +636,32 @@ struct SoloSetupView: View {
             return n.isEmpty ? L("solo_persona_me") : n
         }()
         return ScrollView(.vertical, showsIndicators: true) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 10)], spacing: 10) {
-                personaCard(
-                    title: meName,
-                    subtitle: L("solo_persona_me"),
-                    icon: PlayerEmblem(rawValue: gameState.playerEmblemId)?.sfSymbolName ?? "person.fill",
-                    colorHex: "2E86AB",
-                    selected: selectedId == nil
-                ) {
-                    gameState.sandboxPersonaLordId = nil
-                }
-                ForEach(AILordProfileStore.shared.profiles) { profile in
+            VStack(alignment: .leading, spacing: 10) {
+                Text(L("help_soloPersona_detail"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 10)], spacing: 10) {
                     personaCard(
-                        title: profile.localizedName(language: language),
-                        subtitle: profile.localizedDescription(language: language),
-                        icon: profile.displayIconName,
-                        colorHex: profile.displayColorHex,
-                        selected: selectedId == profile.id
+                        title: meName,
+                        subtitle: L("solo_persona_me"),
+                        icon: PlayerEmblem(rawValue: gameState.playerEmblemId)?.sfSymbolName ?? "person.fill",
+                        colorHex: "2E86AB",
+                        selected: selectedId == nil
                     ) {
-                        gameState.sandboxPersonaLordId = profile.id
+                        gameState.sandboxPersonaLordId = nil
+                    }
+                    ForEach(AILordProfileStore.shared.profiles) { profile in
+                        personaCard(
+                            title: profile.localizedName(language: language),
+                            subtitle: profile.localizedDescription(language: language),
+                            icon: profile.displayIconName,
+                            colorHex: profile.displayColorHex,
+                            selected: selectedId == profile.id
+                        ) {
+                            gameState.sandboxPersonaLordId = profile.id
+                        }
                     }
                 }
             }
@@ -535,6 +717,7 @@ struct SoloSetupView: View {
         .buttonStyle(.plain)
     }
 
+    /// Vrati basic paket (100 zlato / jabuke / daske, 50 kamena). Izmjene u Resursima vrijede samo dok je ovaj setup otvoren.
     private func loadDefaultsFromFile() {
         let def = StartingResourcesLoader.startingResources(for: "solo")
         initialGold = def.gold
@@ -544,6 +727,30 @@ struct SoloSetupView: View {
         initialFood = def.food
         initialHop = def.hop
         initialHay = def.hay
+        initialApple = def.apple
+        initialChicken = 0
+        initialEggs = 0
+        initialCorn = 0
+        initialGrapes = 0
+        initialMeat = 0
+        initialCheese = 0
+        initialBeer = 0
+        initialBanana = 0
+        initialHoney = 0
+        initialCandle = 0
+        initialFlowers = 0
+        initialLeather = 0
+        initialMedicine = 0
+        initialShield = 0
+        initialSausages = 0
+        initialSpear = 0
+        initialSpices = 0
+        initialSword = 0
+        initialVegetables = 0
+        initialVine = 0
+        initialCrossbow = 0
+        initialMace = 0
+        initialBowAndSparrow = 0
     }
 
     private func resourceRow(iconName: String, value: Binding<Int>, systemFallback: String) -> some View {
@@ -661,10 +868,10 @@ struct SoloSetupView: View {
         map.replaceLordStarts(data.lordStartSlots)
         map.originOffsetX = CGFloat(data.originOffsetX ?? 0)
         map.originOffsetZ = CGFloat(data.originOffsetZ ?? 0)
-        preparedMap = map
         preparedFromFile = true
         preparedUnderground = data.undergroundPlacements ?? []
         withAnimation(.easeOut(duration: 0.18)) { loadProgress = 1 }
+        preparedMap = map
     }
 
     private func L(_ key: String) -> String {

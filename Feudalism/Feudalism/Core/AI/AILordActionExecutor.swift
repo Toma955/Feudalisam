@@ -65,8 +65,16 @@ extension GameState {
     @discardableResult
     func placeAIBuilding(objectId: String, owner: String, row: Int, col: Int) -> Bool {
         let obj = ObjectCatalog.shared.object(id: objectId)
-        let width = max(1, obj?.size.width ?? 1)
-        let height = max(1, obj?.size.height ?? 1)
+        guard let size = BuildRules.placementSize(
+            objectId: objectId,
+            row: row,
+            col: col,
+            map: gameMap,
+            catalogWidth: obj?.size.width ?? 1,
+            catalogHeight: obj?.size.height ?? 1
+        ) else { return false }
+        let width = size.width
+        let height = size.height
         guard row >= 1, col >= 1, row + height <= gameMap.rows, col + width <= gameMap.cols else { return false }
         guard mapLogic.isFree(.surface, row: row, col: col, width: width, height: height) else { return false }
         if buildRuleViolation(objectId: objectId, row: row, col: col, width: width, height: height) != nil { return false }

@@ -22,7 +22,8 @@ enum ObjectDimensions {
     // MARK: - Zidovi i stepenice (reference – ne koriste PlaceholderBox)
     static let hugeWall = ObjectDimension(cellWidth: 1, cellHeight: 1, heightCells: 10)
     static let smallWall = ObjectDimension(cellWidth: 1, cellHeight: 1, heightCells: 6)
-    static let steps = ObjectDimension(cellWidth: 1, cellHeight: 1, heightCells: 1)
+    /// Visina penjanja ≈ veliki zid (10 m); skale idu od vrha do dna.
+    static let steps = ObjectDimension(cellWidth: 1, cellHeight: 1, heightCells: 10)
 
     // MARK: - Dvorac
     /// Dvorac: 8×8 ćelija, visina 8 kata.
@@ -78,8 +79,10 @@ enum ObjectDimensions {
     static let candleShop = ObjectDimension(cellWidth: 3, cellHeight: 3, heightCells: 3)
 
     // MARK: - Farme
-    /// Sve farme: 5×5 (četiri polja 2×2 + križ širine 1 + zgrada na polju 4).
+    /// Usjevne farme: 5×5 (četiri polja 2×2 + križ širine 1 + zgrada na polju 4).
     static let farmYard = ObjectDimension(cellWidth: 5, cellHeight: 5, heightCells: 2)
+    /// Životinjska štala izvan zelene podloge — iste mjere kao staja za konje.
+    static let livestockStable = stable
     static let farm = farmYard
     static let chicken = farmYard
     static let corn = farmYard
@@ -91,12 +94,14 @@ enum ObjectDimensions {
     static let appleOrchard = farmYard
     static let pig = farmYard
     static let cow = farmYard
+    static let goat = farmYard
     static let sheep = farmYard
     static let hive = farmYard
 
     // MARK: - Industrija
+    /// Rudnik željeza i kamenolom: isti tlocrt da stanu na tipične naslage rude.
     static let iron = ObjectDimension(cellWidth: 4, cellHeight: 4, heightCells: 3)
-    static let stone = ObjectDimension(cellWidth: 5, cellHeight: 5, heightCells: 6)
+    static let stone = ObjectDimension(cellWidth: 4, cellHeight: 4, heightCells: 3)
     /// Skladište (lager): 5×5×1 (vrlo nisko 0.1 → 1 kat).
     static let lager = ObjectDimension(cellWidth: 5, cellHeight: 5, heightCells: 1)
     /// Spremište za granu: 4×4×4 metra.

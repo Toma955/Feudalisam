@@ -24,6 +24,10 @@ enum FoodPreviewShapes {
         case .spices: root = spices()
         case .wine: root = wine()
         case .sausages: root = sausages()
+        case .lucerne: root = lucerne()
+        case .sunflower: root = sunflower()
+        case .coffee: root = coffee()
+        case .oil: root = oil()
         default: root = SCNNode()
         }
         fitHeight(root, to: 1.05)
@@ -330,6 +334,89 @@ enum FoodPreviewShapes {
         neck.materials = [glass]
         let neckNode = SCNNode(geometry: neck)
         neckNode.position.y = 0.82
+        root.addChildNode(neckNode)
+        return root
+    }
+
+    private static func lucerne() -> SCNNode {
+        let root = SCNNode()
+        let green = mat(NSColor(red: 0.28, green: 0.52, blue: 0.22, alpha: 1))
+        let dark = mat(NSColor(red: 0.18, green: 0.38, blue: 0.14, alpha: 1))
+        for i in 0..<3 {
+            let bale = SCNBox(width: 0.55, height: 0.28, length: 0.38, chamferRadius: 0.04)
+            bale.materials = [i.isMultiple(of: 2) ? green : dark]
+            let node = SCNNode(geometry: bale)
+            node.position = SCNVector3(CGFloat(i - 1) * 0.12, 0.14 + CGFloat(i) * 0.26, CGFloat(i % 2) * 0.06)
+            node.eulerAngles.y = CGFloat(i) * 0.15
+            root.addChildNode(node)
+        }
+        return root
+    }
+
+    private static func sunflower() -> SCNNode {
+        let root = SCNNode()
+        let stem = SCNCylinder(radius: 0.04, height: 0.7)
+        stem.materials = [mat(NSColor(red: 0.28, green: 0.48, blue: 0.18, alpha: 1))]
+        let stemNode = SCNNode(geometry: stem)
+        stemNode.position.y = 0.35
+        root.addChildNode(stemNode)
+        let center = SCNSphere(radius: 0.16)
+        center.segmentCount = 16
+        center.materials = [mat(NSColor(red: 0.28, green: 0.16, blue: 0.08, alpha: 1))]
+        let centerNode = SCNNode(geometry: center)
+        centerNode.position.y = 0.78
+        root.addChildNode(centerNode)
+        let petal = mat(NSColor(red: 0.95, green: 0.78, blue: 0.12, alpha: 1))
+        for i in 0..<12 {
+            let p = SCNCapsule(capRadius: 0.05, height: 0.28)
+            p.materials = [petal]
+            let node = SCNNode(geometry: p)
+            let a = CGFloat(i) / 12 * .pi * 2
+            node.position = SCNVector3(cos(a) * 0.28, 0.78, sin(a) * 0.28)
+            node.eulerAngles.z = a + .pi / 2
+            root.addChildNode(node)
+        }
+        return root
+    }
+
+    private static func coffee() -> SCNNode {
+        let root = SCNNode()
+        let sack = SCNCylinder(radius: 0.32, height: 0.55)
+        sack.materials = [mat(NSColor(red: 0.55, green: 0.38, blue: 0.18, alpha: 1))]
+        let sackNode = SCNNode(geometry: sack)
+        sackNode.position.y = 0.28
+        root.addChildNode(sackNode)
+        let bean = mat(NSColor(red: 0.32, green: 0.18, blue: 0.08, alpha: 1))
+        for i in 0..<8 {
+            let b = SCNSphere(radius: 0.06)
+            b.materials = [bean]
+            let node = SCNNode(geometry: b)
+            let a = CGFloat(i) / 8 * .pi * 2
+            node.position = SCNVector3(cos(a) * 0.18, 0.58, sin(a) * 0.18)
+            root.addChildNode(node)
+        }
+        return root
+    }
+
+    private static func oil() -> SCNNode {
+        let root = SCNNode()
+        let glass = mat(NSColor(red: 0.85, green: 0.88, blue: 0.72, alpha: 0.55))
+        glass.transparency = 0.4
+        glass.isDoubleSided = true
+        let body = SCNCylinder(radius: 0.16, height: 0.48)
+        body.materials = [glass]
+        let bodyNode = SCNNode(geometry: body)
+        bodyNode.position.y = 0.28
+        root.addChildNode(bodyNode)
+        let fill = SCNCylinder(radius: 0.13, height: 0.36)
+        fill.materials = [mat(NSColor(red: 0.86, green: 0.72, blue: 0.22, alpha: 1))]
+        let fillNode = SCNNode(geometry: fill)
+        fillNode.position.y = 0.24
+        root.addChildNode(fillNode)
+        let neck = SCNCylinder(radius: 0.05, height: 0.22)
+        neck.materials = [glass]
+        let neckNode = SCNNode(geometry: neck)
+        neckNode.position.y = 0.62
         root.addChildNode(neckNode)
         return root
     }

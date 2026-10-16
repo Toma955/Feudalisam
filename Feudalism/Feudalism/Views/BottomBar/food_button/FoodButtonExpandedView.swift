@@ -17,6 +17,7 @@ struct FoodButtonExpandedView: View {
     var onSelectPantry: () -> Void
     var onSelectBakery: () -> Void
     var onSelectCanteen: () -> Void
+    var onSelectWaxMachine: () -> Void
 
     var body: some View {
         CategoryExpandedView(items: [
@@ -28,6 +29,7 @@ struct FoodButtonExpandedView: View {
             CategoryExpandedItem(assetName: "pantry", systemName: "cabinet.fill", labelKey: "food_smocnica", action: onSelectPantry),
             CategoryExpandedItem(assetName: "bakery", systemName: "birthday.cake.fill", labelKey: "food_bakery", action: onSelectBakery),
             CategoryExpandedItem(assetName: "cauldron", systemName: "frying.pan.fill", labelKey: "food_canteen", action: onSelectCanteen),
+            CategoryExpandedItem(assetName: "candle_resource", systemName: "flame.fill", labelKey: "food_wax_machine", action: onSelectWaxMachine),
         ])
     }
 }

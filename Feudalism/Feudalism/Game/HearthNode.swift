@@ -9,8 +9,17 @@ import SceneKit
 import AppKit
 
 enum GatheringHearth {
-    /// Metri od zida do središta vatre.
-    static let standOff: CGFloat = 2.2
+    /// Metri od zida dvorca do središta vatre — dovoljno za krug seljaka ispred zida.
+    static let standOff: CGFloat = 4.0
+    /// Polumjer dvorišta oko vatre (ćelije = metri). Seljaci samo unutra; gradnja vani.
+    static let yardRadius: Double = 2.85
+    /// Unutarnji rub — ne stati u plamen / kamenje.
+    static let fireClearRadius: Double = 0.95
+    /// Dodatni rub bez gradnje oko dvorišta.
+    static let buildClearMargin: Double = 0.75
+
+    /// Zona u kojoj se ne gradi (dvorište + rub).
+    static var buildClearRadius: Double { yardRadius + buildClearMargin }
 
     static func frontOffset(footprintMeters: CGFloat) -> CGFloat {
         footprintMeters / 2 + standOff
@@ -20,6 +29,19 @@ enum GatheringHearth {
         let root = SCNNode()
         root.name = "hearth"
         root.categoryBitMask = 1
+
+        // Vidljivo dvorište — prostor samo za ljude oko vatre.
+        let yard = SCNCylinder(radius: CGFloat(yardRadius), height: 0.03)
+        let yardMat = SCNMaterial()
+        yardMat.diffuse.contents = NSColor(red: 0.32, green: 0.24, blue: 0.16, alpha: 1)
+        yardMat.emission.contents = NSColor(red: 0.08, green: 0.05, blue: 0.02, alpha: 1)
+        yardMat.lightingModel = .blinn
+        yard.materials = [yardMat]
+        let yardNode = SCNNode(geometry: yard)
+        yardNode.name = "hearthYard"
+        yardNode.position = SCNVector3(0, 0.012, 0)
+        yardNode.categoryBitMask = 1
+        root.addChildNode(yardNode)
 
         let ash = SCNCylinder(radius: 0.58, height: 0.05)
         ash.materials = [stoneMaterial(NSColor(white: 0.16, alpha: 1))]

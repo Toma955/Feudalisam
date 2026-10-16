@@ -2,7 +2,7 @@
 //  AITrainingView.swift
 //  Feudalism
 //
-//  1. Odaberi lordove. 2. Jedan od četiri moda: analiza, učenje, predviđanje, odlučivanje.
+//  1. Odaberi lordove. 2. Mod: analiza, učenje, predviđanje, odlučivanje, eksperimentiranje, solo.
 //
 
 import SwiftUI
@@ -12,6 +12,8 @@ enum TrainingMode: String, CaseIterable, Identifiable {
     case learning
     case prediction
     case decision
+    case experiment
+    case soloLive
 
     var id: String { rawValue }
 
@@ -21,6 +23,8 @@ enum TrainingMode: String, CaseIterable, Identifiable {
         case .learning: return "Učenje"
         case .prediction: return "Predviđanje"
         case .decision: return "Odlučivanje"
+        case .experiment: return "Eksperimentiranje"
+        case .soloLive: return "Solo trening"
         }
     }
 
@@ -30,6 +34,8 @@ enum TrainingMode: String, CaseIterable, Identifiable {
         case .learning: return "graduationcap"
         case .prediction: return "eye"
         case .decision: return "arrow.triangle.branch"
+        case .experiment: return "flask.fill"
+        case .soloLive: return "person.fill.checkmark"
         }
     }
 }
@@ -49,8 +55,12 @@ final class TrainingSession: ObservableObject {
     /// Snimke partija za trening (MatchHistoryRecord.id).
     @Published var selectedMatchIds: Set<String> = []
     @Published var training = false
-    /// 0…1 po modu. Gumb na islandu čita postotak.
+    /// 0…1 po modu. Nil = još nije kliknut / nije počeo — island ne piše %.
     @Published var progress: [TrainingMode: Double] = [:]
+
+    func hasProgress(for mode: TrainingMode) -> Bool {
+        progress[mode] != nil
+    }
 
     func percent(for mode: TrainingMode) -> Int {
         Int(((progress[mode] ?? 0) * 100).rounded())
@@ -62,20 +72,105 @@ final class TrainingSession: ObservableObject {
         progress = next
     }
 
+    /// Pri kliku na modus: prvi put pokaži 0%.
+    func beginMode(_ mode: TrainingMode) {
+        if progress[mode] == nil {
+            setProgress(mode, 0)
+        }
+        self.mode = mode
+    }
+
+    func clearAllProgress() {
+        progress = [:]
+    }
+
     func selectMatchForTraining(id: String) {
         selectedMatchIds = [id]
         mode = .analysis
-        jumpToTraining = true
+        requestJumpToTraining()
     }
 
     /// MainMenu otvara island Trening kad je true.
     @Published var jumpToTraining = false
+    /// Brojač — pouzdano otvara Trening nakon remounta izbornika (npr. Završi i ocijeni).
+    @Published var jumpToTrainingTick: Int = 0
     /// Rezultat Analize: dobre / loše odluke (Učenje ih koristi).
     @Published var judgments: [JudgedDecision] = []
     /// Rezultat Predviđanja: pogodci / promašaji.
     @Published var predictionReport: AIPredictionReport?
     /// Koliko sekundi snimke lord smije vidjeti (ostatak mu je skriven).
     @Published var predictionSightSeconds: Int = 30
+    /// Rezultat Eksperimentiranja: usporedba varijanti treninga.
+    @Published var experimentReport: AIExperimentReport?
+    /// Živi dnevnik: što lord radi tijekom eksperimenta.
+    @Published var experimentActivity: [AIExperimentActivity] = []
+    /// Koji pokus je otvoren za detalj poteza.
+    @Published var experimentExpandedTrialId: String?
+    /// Nakon eksperimentalne partije: snimka za Da/Ne pregled.
+    @Published var experimentReviewMatchId: String? = nil
+    @Published var experimentReviewJudgments: [JudgedDecision] = []
+    /// Lord za eksperimentalni setup (mapa + resursi). MainMenu otvara SoloSetup mapa.
+    @Published var pendingExperimentLordId: String? = nil
+    /// Brojač — svaki klik pouzdano otvara izbor mape (ne snimke).
+    @Published var experimentSetupTick: Int = 0
+
+    /// Otvori izbor mape i resursa prije eksperimentalne partije.
+    func requestExperimentMatchSetup() {
+        guard let id = selectedLords.first, selectedLords.count == 1 else { return }
+        pendingExperimentLordId = id
+        experimentSetupTick += 1
+    }
+
+    /// Partija gotova → otvori trening na Eksperimentiranje s pregledom poteza.
+    func openExperimentReview(matchId: String) {
+        mode = .experiment
+        experimentReviewMatchId = matchId
+        if let record = MatchHistoryStore.shared.record(id: matchId) {
+            experimentReviewJudgments = AIMatchDecisionAnalysis.judge(record: record).map {
+                var j = $0
+                // Počni bez fiksne ocjene — korisnik bira Da/Ne.
+                if $0.decision.quality == nil {
+                    j.quality = .neutral
+                    j.reason = "Ocijeni: Da ili Ne."
+                }
+                return j
+            }
+        } else {
+            experimentReviewJudgments = []
+        }
+        requestJumpToTraining()
+    }
+
+    /// Eksperiment završen, ali snimka nije spremljena — i dalje otvori panel.
+    func openExperimentReviewEmpty() {
+        mode = .experiment
+        experimentReviewMatchId = "experiment.pending"
+        experimentReviewJudgments = []
+        requestJumpToTraining()
+    }
+
+    func requestJumpToTraining() {
+        jumpToTraining = true
+        jumpToTrainingTick += 1
+    }
+
+    func setExperimentReviewQuality(id: String, quality: DecisionQuality) {
+        guard let i = experimentReviewJudgments.firstIndex(where: { $0.id == id }) else { return }
+        experimentReviewJudgments[i].quality = quality
+        experimentReviewJudgments[i].reason = quality == .good ? "Da — dobar potez." : quality == .bad ? "Ne — loš potez." : "Bez ocjene."
+    }
+
+    /// Spremi ocjene u snimku i označi je za učenje.
+    @discardableResult
+    func commitExperimentReview() -> Bool {
+        guard let matchId = experimentReviewMatchId else { return false }
+        AIMatchDecisionAnalysis.persistJudgments(experimentReviewJudgments, into: MatchHistoryStore.shared)
+        selectedMatchIds.insert(matchId)
+        judgments = experimentReviewJudgments
+        experimentReviewMatchId = nil
+        setProgress(.experiment, 1)
+        return true
+    }
 }
 
 struct AITrainingView: View {
@@ -87,6 +182,7 @@ struct AITrainingView: View {
     @State private var samples: [TrainSample] = []
     @State private var trained = false
     @State private var statusLine = ""
+    @State private var resetLine = ""
     @State private var analyzed = false
 
     private var training: Bool {
@@ -98,10 +194,13 @@ struct AITrainingView: View {
         VStack(alignment: .leading, spacing: 14) {
             lordPhase
             matchPhase
-            if !session.selectedLords.isEmpty {
+            if !session.selectedLords.isEmpty || session.experimentReviewMatchId != nil {
                 trainPhase
             }
         }
+        // Katalozi su UI u Aboutu; ovdje samo upisujemo zakon u bilježnicu lordova.
+        .onAppear { lords.syncCatalogLaw() }
+        .onChange(of: session.mode) { _ in lords.syncCatalogLaw() }
     }
 
     private var lordPhase: some View {
@@ -123,36 +222,56 @@ struct AITrainingView: View {
                 }
             }
             .frame(maxHeight: 160)
+            if !session.selectedLords.isEmpty {
+                actionButton(
+                    "Resetiraj znanje označenih",
+                    enabled: !session.training
+                ) { resetSelectedKnowledge() }
+                Text("Briše naučene težine, level i bilježnicu (osim katalog-zakona). Lord ostaje; uči ispočetka.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.5))
+                if !resetLine.isEmpty {
+                    Text(resetLine)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(red: 0.55, green: 0.85, blue: 0.55))
+                }
+            }
         }
     }
 
     private var matchPhase: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("2. Označi snimljene partije.")
-                .font(.system(size: 14))
-                .foregroundStyle(.white.opacity(0.8))
-            Text(matchModeHint)
-                .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.55))
-            if history.summaries.isEmpty {
-                Text("Nema snimki. Uključi Snimi u partiji, odigraj, pa se vrati ovdje.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.55))
+        Group {
+            if session.mode == .soloLive {
+                EmptyView()
             } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 8)], spacing: 8) {
-                        ForEach(history.summaries.prefix(24)) { summary in
-                            toggleRow(
-                                title: summary.title,
-                                detail: "\(summary.mapLabel) · \(summary.frameCount) okvira · \(summary.partyLabel)",
-                                on: session.selectedMatchIds.contains(summary.id)
-                            ) {
-                                toggleMatch(summary.id)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("2. Označi snimljene partije.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.white.opacity(0.8))
+                    Text(matchModeHint)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.55))
+                    if history.summaries.isEmpty {
+                        Text("Nema snimki. Uključi Snimi u partiji, odigraj, pa se vrati ovdje.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.55))
+                    } else {
+                        ScrollView {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 8)], spacing: 8) {
+                                ForEach(history.summaries.prefix(24)) { summary in
+                                    toggleRow(
+                                        title: summary.title,
+                                        detail: "\(summary.mapLabel) · \(summary.frameCount) okvira · \(summary.partyLabel)",
+                                        on: session.selectedMatchIds.contains(summary.id)
+                                    ) {
+                                        toggleMatch(summary.id)
+                                    }
+                                }
                             }
                         }
+                        .frame(maxHeight: 140)
                     }
                 }
-                .frame(maxHeight: 140)
             }
         }
     }
@@ -168,6 +287,10 @@ struct AITrainingView: View {
                 predictionMode
             case .decision:
                 modePanel("Odlučivanje", "Lord iz predviđanja bira potez.")
+            case .experiment:
+                experimentMode
+            case .soloLive:
+                soloLiveMode
             }
         }
     }
@@ -182,6 +305,316 @@ struct AITrainingView: View {
             return "Predviđanje: lord gleda situaciju i pogađa što slijedi (potez + ishod)."
         case .decision:
             return "Odlučivanje: lord iz predviđanja bira potez."
+        case .experiment:
+            return "Eksperimentiranje: isproba više varijanti treninga i zadrži najbolju."
+        case .soloLive:
+            return "Solo trening: lord igra uživo; na svaki potez pauza pa kažeš Dobro ili Loše."
+        }
+    }
+
+    private var soloLiveMode: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Označi točno jednog lorda. On igra Solo; kad nešto napravi, vrijeme stane — Dobro ga nagrađuje, Loše kažnjava i vraća potez unatrag.")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.7))
+            actionButton(
+                "Pokreni solo trening",
+                enabled: session.selectedLords.count == 1 && !session.training
+            ) { startSoloLive() }
+            if session.selectedLords.count != 1 {
+                Text("Označi točno jednog AI lorda (korak 1).")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            if !statusLine.isEmpty {
+                Text(statusLine)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+        }
+    }
+
+    private var experimentMode: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if session.experimentReviewMatchId != nil {
+                experimentReviewPanel
+            } else {
+                Text("Otvori se izbor mape (ne snimke) i resursa. Zatim gledaj lorda — kamera slobodna. Kad završiš, Da / Ne za učenje.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.7))
+                actionButton(
+                    "Izaberi mapu i pokreni eksperiment",
+                    enabled: session.selectedLords.count == 1 && !session.training
+                ) { startExperimentMatch() }
+                if session.selectedLords.count != 1 {
+                    Text("Označi točno jednog AI lorda (korak 1).")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+                Text("Ili: offline pokusi na snimkama (epohe / točnost).")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .padding(.top, 6)
+                sightSlider
+                actionButton(
+                    "Pokreni offline eksperimente",
+                    enabled: canTrain
+                ) { startExperiments() }
+                if session.selectedLords.isEmpty {
+                    Text("Označi lordove (korak 1).")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.65))
+                } else if session.selectedMatchIds.isEmpty {
+                    Text("Za offline: označi snimljene partije (korak 2).")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.65))
+                }
+                if !statusLine.isEmpty {
+                    Text(statusLine)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.65))
+                }
+                if !session.experimentActivity.isEmpty {
+                    experimentActivityLog
+                }
+                if let report = session.experimentReport {
+                    experimentSummary(report)
+                    experimentList(report)
+                    if !report.bestPredictions.isEmpty {
+                        experimentLordMoves(report.bestPredictions, title: "Što je lord radio (najbolja varijanta)")
+                    }
+                }
+            }
+        }
+    }
+
+    private var experimentReviewPanel: some View {
+        let title = session.experimentReviewMatchId.flatMap { history.record(id: $0)?.title } ?? "Eksperiment"
+        let good = session.experimentReviewJudgments.filter { $0.quality == .good }.count
+        let bad = session.experimentReviewJudgments.filter { $0.quality == .bad }.count
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Pregled poteza · \(title)")
+                .font(.custom("Georgia", size: 18))
+                .foregroundStyle(.white.opacity(0.95))
+            Text("Za svaki potez: Da (dobar) ili Ne (loš). Spremi → eksperimentalna partija ide u učenje.")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.7))
+            HStack(spacing: 12) {
+                Text("Da \(good)")
+                    .foregroundStyle(Color(red: 0.45, green: 0.82, blue: 0.45))
+                Text("Ne \(bad)")
+                    .foregroundStyle(Color(red: 0.95, green: 0.4, blue: 0.35))
+                Spacer()
+            }
+            .font(.system(size: 14, weight: .semibold, design: .monospaced))
+            if session.experimentReviewJudgments.isEmpty {
+                Text("Nema snimljenih poteza u ovoj partiji.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.55))
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(session.experimentReviewJudgments) { item in
+                            experimentReviewRow(item)
+                        }
+                    }
+                }
+                .frame(maxHeight: 320)
+            }
+            HStack(spacing: 10) {
+                actionButton("Odustani", enabled: true) {
+                    session.experimentReviewMatchId = nil
+                    session.experimentReviewJudgments = []
+                    statusLine = "Pregled odbačen — snimka ostaje u Povijesti."
+                }
+                actionButton(
+                    "Spremi za učenje",
+                    enabled: !session.experimentReviewJudgments.isEmpty
+                ) {
+                    if session.commitExperimentReview() {
+                        statusLine = "Eksperimentalna partija spremljena i označena za učenje."
+                        analyzed = true
+                    }
+                }
+            }
+            if !statusLine.isEmpty {
+                Text(statusLine)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+        }
+    }
+
+    private func experimentReviewRow(_ item: JudgedDecision) -> some View {
+        let color: Color = {
+            switch item.quality {
+            case .good: return Color(red: 0.45, green: 0.82, blue: 0.45)
+            case .bad: return Color(red: 0.95, green: 0.4, blue: 0.35)
+            case .neutral: return .white.opacity(0.45)
+            }
+        }()
+        return HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(item.decision.second)s · \(item.decision.actor)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.5))
+                Text(item.decision.action)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button {
+                session.setExperimentReviewQuality(id: item.id, quality: .good)
+            } label: {
+                Text("Da")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(item.quality == .good ? .black : .white.opacity(0.85))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(item.quality == .good ? Color.yellow : Color.white.opacity(0.1), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            Button {
+                session.setExperimentReviewQuality(id: item.id, quality: .bad)
+            } label: {
+                Text("Ne")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(item.quality == .bad ? .black : .white.opacity(0.85))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(item.quality == .bad ? Color(red: 0.95, green: 0.55, blue: 0.4) : Color.white.opacity(0.1), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func startExperimentMatch() {
+        guard session.selectedLords.count == 1 else { return }
+        statusLine = "Izaberi mapu i resurse…"
+        session.setProgress(.experiment, 0.05)
+        session.requestExperimentMatchSetup()
+    }
+
+    private var experimentActivityLog: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Dnevnik lorda")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(session.experimentActivity.suffix(40)) { entry in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(entry.phase)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.yellow.opacity(0.9))
+                                .frame(width: 72, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(entry.lordName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.8))
+                                Text(entry.detail)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.white.opacity(0.6))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            .frame(maxHeight: 160)
+        }
+        .padding(10)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func experimentSummary(_ report: AIExperimentReport) -> some View {
+        let pct = Int((report.bestAccuracy * 100).rounded())
+        return HStack(spacing: 12) {
+            Text("Najbolje: \(report.bestLabel ?? "—")")
+                .foregroundStyle(.white.opacity(0.9))
+            Text("\(pct)%")
+                .foregroundStyle(Color(red: 0.45, green: 0.82, blue: 0.45))
+            if report.applied {
+                Text("primijenjeno")
+                    .foregroundStyle(.yellow.opacity(0.9))
+            }
+            Spacer()
+        }
+        .font(.system(size: 14, weight: .semibold, design: .monospaced))
+    }
+
+    private func experimentList(_ report: AIExperimentReport) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(report.trials) { trial in
+                    experimentRow(trial)
+                }
+            }
+        }
+        .frame(maxHeight: 280)
+    }
+
+    private func experimentRow(_ trial: AIExperimentTrial) -> some View {
+        let pct = Int((trial.accuracy * 100).rounded())
+        let color: Color = trial.kept
+            ? Color(red: 0.45, green: 0.82, blue: 0.45)
+            : .white.opacity(0.55)
+        let open = session.experimentExpandedTrialId == trial.id
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                session.experimentExpandedTrialId = open ? nil : trial.id
+            } label: {
+                HStack {
+                    Text(trial.kept ? "★" : "·")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(color)
+                    Text(trial.label)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                    Spacer()
+                    Text("\(trial.actionHits)/\(trial.actionTotal)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.5))
+                    Text("\(pct)%")
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundStyle(color)
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.4))
+                }
+            }
+            .buttonStyle(.plain)
+            if !trial.lordNote.isEmpty {
+                Text(trial.lordNote)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if open, !trial.predictions.isEmpty {
+                experimentLordMoves(trial.predictions, title: nil)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(color.opacity(trial.kept ? 0.14 : 0.06), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func experimentLordMoves(_ trials: [AIPredictionTrial], title: String?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let title {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+            ForEach(trials.prefix(16)) { trial in
+                predictionRow(trial)
+            }
         }
     }
 
@@ -575,6 +1008,37 @@ struct AITrainingView: View {
         samples = []
         session.judgments = []
         session.predictionReport = nil
+        session.experimentReport = nil
+        session.experimentActivity = []
+        session.experimentExpandedTrialId = nil
+    }
+
+    private func resetSelectedKnowledge() {
+        let ids = Array(session.selectedLords)
+        guard !ids.isEmpty else { return }
+        let n = lords.resetKnowledge(profileIds: ids)
+        resetLine = n == 0
+            ? "Nije bilo što resetirati."
+            : "Znanje resetirano za \(n) lordova — politika, level i bilježnica prazni."
+        statusLine = resetLine
+        samples = []
+        trained = false
+        analyzed = false
+        session.judgments = []
+        session.predictionReport = nil
+        session.experimentReport = nil
+        session.experimentActivity = []
+        session.experimentExpandedTrialId = nil
+        session.clearAllProgress()
+        // Aktivni modus opet počinje od 0%.
+        session.beginMode(session.mode)
+    }
+
+    private func startSoloLive() {
+        guard let id = session.selectedLords.first, session.selectedLords.count == 1 else { return }
+        statusLine = "Solo trening pokrenut."
+        session.setProgress(.soloLive, 0.05)
+        gameState.startSoloTrainingSession(profileId: id)
     }
 
     private func setJudgment(_ id: String, quality: DecisionQuality) {
@@ -616,7 +1080,7 @@ struct AITrainingView: View {
         trained = false
         session.setProgress(.learning, 0)
         samples = [TrainSample(step: 0, loss: 1, strength: 0)]
-        statusLine = "Treniram s ocjenama (\(judgments.count) odluka)…"
+        statusLine = "1/2 Katalog (zakon)…"
         let epochs = 16
         Task { @MainActor in
             _ = lords.trainFromMatches(
@@ -625,7 +1089,12 @@ struct AITrainingView: View {
                 judgments: judgments,
                 epochs: epochs
             ) { step, loss01 in
-                let t = Double(step) / Double(epochs)
+                if step == 0 {
+                    statusLine = "2/2 Partija (\(judgments.count) odluka)…"
+                    session.setProgress(.learning, 0.08)
+                    return
+                }
+                let t = 0.08 + 0.92 * (Double(step) / Double(epochs))
                 session.setProgress(.learning, t)
                 samples.append(TrainSample(
                     step: step,
@@ -635,7 +1104,7 @@ struct AITrainingView: View {
             }
             training = false
             trained = true
-            statusLine = "Gotovo: dobre↗ loše↘ u težinama."
+            statusLine = "Gotovo: katalog → partija (dobre↗ loše↘)."
             session.setProgress(.learning, 1)
         }
     }
@@ -665,7 +1134,7 @@ struct AITrainingView: View {
         trained = false
         session.setProgress(.prediction, 0)
         samples = [TrainSample(step: 0, loss: 1, strength: 0)]
-        statusLine = "Treniram predviđanje (vid \(sight)s)…"
+        statusLine = "1/2 Katalog, zatim predviđanje (vid \(sight)s)…"
         let epochs = 12
         Task { @MainActor in
             let report = lords.trainPrediction(
@@ -674,6 +1143,7 @@ struct AITrainingView: View {
                 sightSeconds: sight,
                 epochs: epochs
             ) { step, loss01, live in
+                if step == 1 { statusLine = "2/2 Predviđanje na partiji…" }
                 let t = Double(step) / Double(epochs)
                 session.setProgress(.prediction, max(t, live.actionAccuracy))
                 session.predictionReport = live
@@ -689,6 +1159,58 @@ struct AITrainingView: View {
             let pct = Int((report.actionAccuracy * 100).rounded())
             statusLine = "Gotovo (vid \(sight)s): točnost \(pct)%."
             session.setProgress(.prediction, max(report.actionAccuracy, 0.01))
+        }
+    }
+
+    private func startExperiments() {
+        let ids = Array(session.selectedLords)
+        let matchIds = Array(session.selectedMatchIds)
+        guard !ids.isEmpty, !matchIds.isEmpty else { return }
+        var judgments = session.judgments
+        if judgments.isEmpty {
+            let records = matchIds.compactMap { history.record(id: $0) }
+            judgments = AIMatchDecisionAnalysis.judge(records: records)
+            session.judgments = judgments
+            AIMatchDecisionAnalysis.persistJudgments(judgments, into: history)
+            analyzed = true
+        }
+        let sight = min(max(5, session.predictionSightSeconds), sightMaxSeconds)
+        session.predictionSightSeconds = sight
+        training = true
+        trained = false
+        session.experimentReport = nil
+        session.experimentActivity = []
+        session.experimentExpandedTrialId = nil
+        session.setProgress(.experiment, 0)
+        statusLine = "1/2 Katalog / jezik…"
+        let totalSteps = 5.0
+        Task { @MainActor in
+            var done = 0.0
+            let report = lords.runExperiments(
+                profileIds: ids,
+                matchIds: matchIds,
+                judgments: judgments,
+                sightSeconds: sight,
+                onActivity: { entry in
+                    session.experimentActivity.append(entry)
+                    statusLine = "\(entry.phase): \(entry.detail)"
+                },
+                onTrial: { trial in
+                    done += 1
+                    session.setProgress(.experiment, done / totalSteps)
+                    statusLine = "\(trial.label) → \(Int((trial.accuracy * 100).rounded()))% · \(trial.lordNote)"
+                }
+            )
+            session.experimentReport = report
+            session.experimentActivity = report.activityLog
+            if let best = report.trials.first(where: \.kept) {
+                session.experimentExpandedTrialId = best.id
+            }
+            training = false
+            trained = true
+            let pct = Int((report.bestAccuracy * 100).rounded())
+            statusLine = "Gotovo: zadržano „\(report.bestLabel ?? "—")” (\(pct)%)."
+            session.setProgress(.experiment, 1)
         }
     }
 }

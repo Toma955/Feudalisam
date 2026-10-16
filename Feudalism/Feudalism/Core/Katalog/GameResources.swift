@@ -78,13 +78,18 @@ final class GameResources: ObservableObject {
     // MARK: - Dodavanje (farme, industrija, stockpile)
 
     /// Dodaj resurse (proizvodnja ili output transformera ide na stockpile).
+    /// Zlato je ograničeno katalogom (`GameLimits.maxGold`).
     func add(stone s: Int = 0, wood w: Int = 0, iron i: Int = 0, hop h: Int = 0, beer b: Int = 0, gold g: Int = 0) {
         stone += s
         wood += w
         iron += i
         hop += h
         beer += b
-        gold += g
+        if g >= 0 {
+            gold = min(GameLimits.maxGold, gold + g)
+        } else {
+            gold = max(0, gold + g)
+        }
     }
 
     /// Dodaj prema ResourceAmountPerTick (proizvodnja: kamen, drvo, hmelj, pivo, zlato).
@@ -99,7 +104,7 @@ final class GameResources: ObservableObject {
         iron = max(0, i)
         hop = max(0, h)
         beer = max(0, b)
-        gold = max(0, g)
+        gold = min(GameLimits.maxGold, max(0, g))
     }
 
     /// Postavi na nulu (reset na početak igre).

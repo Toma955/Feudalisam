@@ -2,8 +2,8 @@
 //  PovrsinaType.swift
 //  Feudalism
 //
-//  Teren jedne ćelije, broj 0…8.
-//  Trava je tekstura na običnom tlu. Put nije površina.
+//  Teren jedne ćelije. Put nije površina.
+//  Trava (zelena) ≠ obično tlo (smeđe) — stoka: tor na travi/plodnoj, štala na tlu/pijesku.
 //
 
 import Foundation
@@ -20,6 +20,8 @@ enum PovrsinaType: Int, Codable, CaseIterable, Identifiable {
     case voda = 7
     /// Plaža / obala između kopna i mora (prsten oko površine mora).
     case obala = 8
+    /// Trava — zelena površina za usjeve i tor stoke (odvojeno od običnog tla).
+    case trava = 9
 
     var id: Int { rawValue }
 
@@ -35,12 +37,13 @@ enum PovrsinaType: Int, Codable, CaseIterable, Identifiable {
         case .mocvara: return "B"
         case .voda: return "W"
         case .obala: return "C"
+        case .trava: return "T"
         }
     }
 
     var displayName: String {
         switch self {
-        case .pustinja: return "Pustinja"
+        case .pustinja: return "Pijesak"
         case .kamen: return "Kamen"
         case .zeljezo: return "Željezo"
         case .tlo: return "Tlo obično"
@@ -49,25 +52,33 @@ enum PovrsinaType: Int, Codable, CaseIterable, Identifiable {
         case .mocvara: return "Močvara"
         case .voda: return "Voda"
         case .obala: return "Obala"
+        case .trava: return "Trava"
         }
     }
 
     /// 1 = normalno, 0 = neprohodno.
-    /// Jezero se boja kao `.voda` pa se movementIndex naknadno postavi na > 0.
-    /// Močvara je neprohodna (jedina bitna razlika od jezera).
+    /// Voda (rijeka/jezero), more i močvara su uvijek neprohodni za ljude i vojnike.
     var defaultMovementIndex: Double {
         switch self {
-        case .tlo, .plodna: return 1
+        case .tlo, .plodna, .trava: return 1
         case .pustinja, .obala: return 0.8
         case .kamen, .zeljezo: return 0.6
         case .mocvara, .voda, .more: return 0
         }
     }
 
+    /// Teren po kojem se ne smije hodati (rijeka, jezero, more, močvara).
+    var blocksWalking: Bool {
+        switch self {
+        case .voda, .more, .mocvara: return true
+        default: return false
+        }
+    }
+
     var isBuildable: Bool {
         switch self {
         case .voda, .more, .mocvara: return false
-        case .pustinja, .kamen, .zeljezo, .tlo, .plodna, .obala: return true
+        case .pustinja, .kamen, .zeljezo, .tlo, .plodna, .obala, .trava: return true
         }
     }
 
@@ -77,7 +88,8 @@ enum PovrsinaType: Int, Codable, CaseIterable, Identifiable {
     var fertility: Double {
         switch self {
         case .plodna: return 1
-        case .tlo: return 0.6
+        case .trava: return 0.85
+        case .tlo: return 0.4
         case .mocvara: return 0.3
         case .pustinja, .obala: return 0.1
         case .voda, .more, .kamen, .zeljezo: return 0
@@ -105,7 +117,8 @@ enum PovrsinaType: Int, Codable, CaseIterable, Identifiable {
         case "B": self = .mocvara
         case "W": self = .voda
         case "C": self = .obala
-        case "G", "T", "R", "P": self = .tlo
+        case "T": self = .trava
+        case "G", "R", "P": self = .tlo
         default: self = .tlo
         }
     }

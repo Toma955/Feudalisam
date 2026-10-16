@@ -16,6 +16,7 @@ struct MatchHistoryView: View {
     @State private var loaded: MatchHistoryRecord?
     @State private var pendingDelete: MatchHistorySummary?
     @State private var infoSummary: MatchHistorySummary?
+    @State private var renameDraft = ""
     @ObservedObject var playback: RecordingPlayback = .shared
 
     private var language: AppLanguage { gameState.appLanguage }
@@ -59,6 +60,7 @@ struct MatchHistoryView: View {
         }
         .sheet(item: $infoSummary) { item in
             matchInfoSheet(item)
+                .onAppear { renameDraft = item.title }
         }
     }
 
@@ -259,7 +261,20 @@ struct MatchHistoryView: View {
                 }
                 .buttonStyle(.plain)
             }
-            infoRow(L("history_info_name"), item.title)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(L("history_info_name"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    TextField(L("history_info_name"), text: $renameDraft)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Spremi ime") {
+                        renameMatch(item)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
             infoRow(L("history_info_kind"), L(item.kind.localeKey))
             infoRow(L("history_info_map"), item.mapLabel)
             infoRow(L("history_info_started"), fullDateTimeLabel(item.startedAt))
@@ -298,6 +313,17 @@ struct MatchHistoryView: View {
         }
         .padding(20)
         .frame(minWidth: 360, idealWidth: 400, minHeight: 420)
+    }
+
+    private func renameMatch(_ item: MatchHistorySummary) {
+        let name = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard store.renameRecord(id: item.id, title: name) else { return }
+        if selectedId == item.id, var record = loaded, record.id == item.id {
+            record.title = name
+            loaded = record
+        }
+        infoSummary = store.summaries.first { $0.id == item.id }
+        renameDraft = name
     }
 
     private func infoRow(_ title: String, _ value: String) -> some View {
@@ -767,6 +793,8 @@ struct MatchHistoryView: View {
                 if item.kind != .military { return false }
             case .economic:
                 if item.kind != .economic { return false }
+            case .experimental:
+                if item.kind != .experimental { return false }
             }
             if query.isEmpty { return true }
             let hay = "\(item.title) \(item.partyLabel) \(item.mapLabel) \(item.result ?? "")".lowercased()
@@ -820,6 +848,7 @@ enum HistoryFilter: String, CaseIterable, Identifiable {
     case sandbox
     case military
     case economic
+    case experimental
 
     var id: String { rawValue }
 
@@ -831,6 +860,7 @@ enum HistoryFilter: String, CaseIterable, Identifiable {
         case .sandbox: return "history_filter_sandbox"
         case .military: return "history_filter_military"
         case .economic: return "history_filter_economic"
+        case .experimental: return "history_filter_experimental"
         }
     }
 }
@@ -1313,6 +1343,9 @@ struct MatchRecordBar: View {
         HStack(spacing: 10) {
             Button {
                 gameState.recordThisMatch.toggle()
+                if gameState.recordThisMatch, gameState.isLevelReady, !gameState.isShowingMainMenu {
+                    MatchHistoryStore.shared.beginRecording(from: gameState)
+                }
             } label: {
                 Label(gameState.recordThisMatch ? "Snimanje uključeno" : "Snimi", systemImage: gameState.recordThisMatch ? "record.circle.fill" : "record.circle")
                     .font(.system(size: 14, weight: .semibold))

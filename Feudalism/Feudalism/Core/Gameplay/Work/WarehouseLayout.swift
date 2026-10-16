@@ -242,9 +242,12 @@ extension GameState {
         Good.allCases.filter { $0 != .gold && goodAmount($0, of: faction) > 0 }.sorted { $0.rawValue < $1.rawValue }
     }
 
-    /// Popuni polja 2×2. Kad jedno polje prijeđe limit, isti resurs zauzme sljedeće slobodno.
+    /// Popuni polja 2×2.
+    /// Zauzeto polje ostaje istom robi dok se ta roba ne isprazni (ili dok ne treba manje polja).
+    /// Drugi resurs smije uzeti samo prazno polje — nikad zamijeniti zauzeto.
     func syncLagerBays(of faction: String) {
         let stores = lagerStores(of: faction)
+        // 1) Zadrži postojeća zauzeteća: polje ostaje robi dok amount > 0.
         var taken: [(store: String, bay: LagerPlan.Bay, good: Good)] = []
         for store in stores {
             let slots = warehouseLayouts[store.id]?.slots ?? []
@@ -252,9 +255,12 @@ extension GameState {
                 guard let slot = slots.first(where: { bay.contains(localRow: $0.localRow, localCol: $0.localCol) }),
                       slot.good != .gold,
                       goodAmount(slot.good, of: faction) > 0 else { continue }
+                // Jedno polje = jedan resurs; ne dopusti duplikat bay-a.
+                guard !taken.contains(where: { $0.store == store.id && $0.bay == bay }) else { continue }
                 taken.append((store.id, bay, slot.good))
             }
         }
+        // 2) Isprazni višak polja iste robe (amount više ne traži toliko bay-eva).
         for good in stockedGoods(of: faction) {
             let needed = baysNeeded(for: good, faction: faction)
             var have = taken.filter { $0.good == good }.count
@@ -271,6 +277,7 @@ extension GameState {
                 taken = Array(kept.reversed())
                 have = needed
             }
+            // 3) Nova / dodatna polja — samo na prazna mjesta, nikad preko tuđe robe.
             while have < needed {
                 guard let spot = freeLagerBay(stores: stores, taken: taken) else { break }
                 taken.append((spot.store, spot.bay, good))

@@ -15,7 +15,7 @@ enum Tree: PlaceableSceneKitObject {
 
     static var gameObject: GameObject {
         let d = ObjectDimensions.tree
-        return GameObject(id: objectId, name: "Stablo", category: .resursi, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
+        return GameObject(id: objectId, name: "Stablo", category: .ukrasi, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
 
     private static func material(_ color: NSColor, roughness: CGFloat = 0.9) -> SCNMaterial {

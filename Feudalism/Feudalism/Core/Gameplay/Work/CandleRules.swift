@@ -2,8 +2,8 @@
 //  CandleRules.swift
 //  Feudalism
 //
-//  Farma cvijeća (košnice) → med, vosak i svijeće. Samo podzemlje treba svijeću da bi radilo.
-//  Na površini svijeća nije uvjet. Količina je za sada 1 i ne troši se.
+//  Lanac: farma cvijeća (košnice → med) → stroj za vosak (med → vosak) → farma (vosak → svijeće).
+//  Samo podzemlje treba svijeću. Količina je za sada 1 i ne troši se.
 //
 
 import Foundation

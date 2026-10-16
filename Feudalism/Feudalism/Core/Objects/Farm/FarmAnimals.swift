@@ -2,16 +2,13 @@
 //  FarmAnimals.swift
 //  Feudalism
 //
-//  Stoka: svinje, krave, ovce. Placeholder kocke, kasnije modeli.
+//  Stoka: svinje, krave, ovce (i kokoš). Tor na zelenom ili štala 5×4 na tlu/pijesku.
+//  Koza više nije u izborniku farme (stari saveovi i dalje mogu učitati object_goat).
 //
 
 import Foundation
 import SceneKit
 import AppKit
-
-private func farmPenNode(name: String, color: NSColor) -> SCNNode {
-    FarmYard.makeNode(name: name, field: color)
-}
 
 enum Pig: PlaceableSceneKitObject {
     static let objectId = "object_pig"
@@ -21,7 +18,7 @@ enum Pig: PlaceableSceneKitObject {
         return GameObject(id: objectId, name: "Svinjac", category: .farme, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? {
-        farmPenNode(name: "pig", color: NSColor(red: 0.78, green: 0.48, blue: 0.42, alpha: 1))
+        LivestockBarn.makeNode(objectId: objectId, asYard: true)
     }
     static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool { true }
 }
@@ -34,7 +31,21 @@ enum Cow: PlaceableSceneKitObject {
         return GameObject(id: objectId, name: "Štala krava", category: .farme, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? {
-        farmPenNode(name: "cow", color: NSColor(red: 0.55, green: 0.38, blue: 0.28, alpha: 1))
+        LivestockBarn.makeNode(objectId: objectId, asYard: true)
+    }
+    static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool { true }
+}
+
+/// Zadržano za stare mape; nije u izborniku farme.
+enum Goat: PlaceableSceneKitObject {
+    static let objectId = "object_goat"
+    static let displayCode = "KO"
+    static var gameObject: GameObject {
+        let d = ObjectDimensions.goat
+        return GameObject(id: objectId, name: "Štala koza", category: .farme, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
+    }
+    static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? {
+        FarmYard.makeNode(name: "goat", field: NSColor(red: 0.72, green: 0.62, blue: 0.48, alpha: 1))
     }
     static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool { true }
 }
@@ -47,7 +58,7 @@ enum Sheep: PlaceableSceneKitObject {
         return GameObject(id: objectId, name: "Tor", category: .farme, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? {
-        farmPenNode(name: "sheep", color: NSColor(red: 0.82, green: 0.80, blue: 0.72, alpha: 1))
+        LivestockBarn.makeNode(objectId: objectId, asYard: true)
     }
     static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool { true }
 }

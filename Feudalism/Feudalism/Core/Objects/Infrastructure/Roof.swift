@@ -15,7 +15,7 @@ enum Roof: PlaceableSceneKitObject {
 
     static var gameObject: GameObject {
         let d = ObjectDimensions.roof
-        return GameObject(id: objectId, name: "Krov", category: .infrastruktura, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
+        return GameObject(id: objectId, name: "Krov", category: .ukrasi, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
 
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? {

@@ -19,7 +19,7 @@ func syncPeople(on root: SCNNode, snapshots: [PersonRenderSnapshot], rows: Int, 
     let halfW = MapScale.worldWidth(cols: cols) / 2
     let halfH = MapScale.worldHeight(rows: rows) / 2
     for snap in snapshots {
-        let look = "\(snap.role.rawValue)-\(snap.soldierType?.rawValue ?? "")"
+        let look = "\(snap.role.rawValue)-\(snap.soldierType?.rawValue ?? "")-\(snap.colorHex)"
         let name = "person-\(snap.id)"
         var node = root.childNode(withName: name, recursively: false)
         if let existing = node, existing.childNode(withName: "look:\(look)", recursively: false) == nil {
@@ -44,7 +44,8 @@ func syncPeople(on root: SCNNode, snapshots: [PersonRenderSnapshot], rows: Int, 
         let z = CGFloat(snap.row) * cell - halfH + cell / 2
         let bob = snap.moving ? CGFloat(abs(sin(snap.walkPhase * 2))) * 0.035 : 0
         let ground = gameMap.vertexHeightAt(vertexRow: Int(snap.row.rounded()), vertexCol: Int(snap.col.rounded()))
-        let yBase: CGFloat = snap.layer == .underground ? -Underground.depthMeters : ground
+        let elev = CGFloat(snap.walkElevation)
+        let yBase: CGFloat = snap.layer == .underground ? -Underground.depthMeters : ground + elev
         person.position = SCNVector3(x, yBase + bob, z)
         person.eulerAngles = SCNVector3(0, snap.facing, 0)
         let swing = CGFloat(sin(snap.walkPhase))
@@ -170,12 +171,17 @@ private func makeFigure(snapshot: PersonRenderSnapshot) -> SCNNode {
         addPart(to: root, SCNBox(width: 0.06, height: 0.28, length: 0.06, chamferRadius: 0), iron, at: SCNVector3(0.28, 1.15, 0))
         addPart(to: root, SCNSphere(radius: 0.13), NSColor(red: 0.28, green: 0.22, blue: 0.16, alpha: 1), at: SCNVector3(0, 1.52, 0), scale: SCNVector3(1, 0.55, 0.9))
     case .soldier:
-        addPart(to: root, SCNSphere(radius: 0.145), iron, at: SCNVector3(0, 1.5, 0), scale: SCNVector3(1, 0.75, 1))
+        // Uniforma = boja tima; oklop je ista boja s malo metala, ne siva.
+        let teamArmor = faction.blended(withFraction: 0.28, of: iron) ?? faction
+        let teamDark = faction.blended(withFraction: 0.45, of: .black) ?? faction
+        addPart(to: root, SCNSphere(radius: 0.145), teamArmor, at: SCNVector3(0, 1.5, 0), scale: SCNVector3(1, 0.75, 1))
         addPart(to: root, SCNBox(width: 0.02, height: 0.1, length: 0.03, chamferRadius: 0), iron, at: SCNVector3(0, 1.43, 0.135))
-        addPart(to: root, SCNBox(width: 0.36, height: 0.06, length: 0.2, chamferRadius: 0.01), leather, at: SCNVector3(0, 0.9, 0))
+        // Traka / perjanica u boji tima na kacigi.
+        addPart(to: root, SCNBox(width: 0.08, height: 0.12, length: 0.04, chamferRadius: 0.01), faction, at: SCNVector3(0, 1.62, -0.02))
+        addPart(to: root, SCNBox(width: 0.36, height: 0.06, length: 0.2, chamferRadius: 0.01), teamDark, at: SCNVector3(0, 0.9, 0))
         let type = snapshot.soldierType ?? .swordsman
         if type.hasArmor {
-            addPart(to: root, SCNBox(width: 0.38, height: 0.3, length: 0.22, chamferRadius: 0.04), iron.blended(withFraction: 0.4, of: leather) ?? iron,
+            addPart(to: root, SCNBox(width: 0.38, height: 0.3, length: 0.22, chamferRadius: 0.04), teamArmor,
                     at: SCNVector3(0, 1.16, 0))
         }
         addWeapon(type.mainWeapon, to: root, iron: iron, wood: leather, faction: faction)

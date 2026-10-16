@@ -319,12 +319,15 @@ struct PostavkeSectionContent: View {
         return Form {
             Section {
                 Toggle("AI lordovi odlučuju", isOn: $gameState.aiEnabled)
-                Text("Isključeno: lordovi i dalje imaju iste zalihe i rad, ali ne biraju nove poteze. Uključeno: čekaju interval pa odlučuju.")
+                Text("Isključeno: lordovi ne biraju poteze. Uključeno: povremeno razmišljaju; potez rade samo kad odluče da treba (ne na fiksni sat).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 sliderRow(title: "Interval razmišljanja", value: $gameState.aiThinkIntervalSeconds, range: 0.5...10, step: 0.5) {
                     String(format: "%.1f s", gameState.aiThinkIntervalSeconds)
                 }
+                Text("Koliko često lord ponovno procjenjuje situaciju. Ako odluči čekati, ne radi potez.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } header: { Text("Ponašanje") }
             Section {
                 sliderRow(title: "Agresija", value: $gameState.aiAggression, range: 0...1, step: 0.05) {

@@ -81,7 +81,7 @@ enum Flag: PlaceableSceneKitObject {
     static let displayCode = "ZA"
     static var gameObject: GameObject {
         let d = ObjectDimensions.flag
-        return GameObject(id: objectId, name: "Zastava", category: .infrastruktura, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
+        return GameObject(id: objectId, name: "Zastava", category: .ukrasi, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? { InfrastructureShapes.flag() }
     static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool { true }
@@ -92,7 +92,7 @@ enum Torch: PlaceableSceneKitObject {
     static let displayCode = "BA"
     static var gameObject: GameObject {
         let d = ObjectDimensions.torch
-        return GameObject(id: objectId, name: "Baklja", category: .infrastruktura, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
+        return GameObject(id: objectId, name: "Baklja", category: .ukrasi, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? { InfrastructureShapes.torch() }
     static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool { true }
@@ -103,7 +103,7 @@ enum Monument: PlaceableSceneKitObject {
     static let displayCode = "SP"
     static var gameObject: GameObject {
         let d = ObjectDimensions.monument
-        return GameObject(id: objectId, name: "Spomenik", category: .infrastruktura, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
+        return GameObject(id: objectId, name: "Spomenik", category: .ukrasi, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? { InfrastructureShapes.monument() }
     static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool { true }
@@ -114,7 +114,7 @@ enum Candle: PlaceableSceneKitObject {
     static let displayCode = "SĆ"
     static var gameObject: GameObject {
         let d = ObjectDimensions.candle
-        return GameObject(id: objectId, name: "Svijeća", category: .infrastruktura, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
+        return GameObject(id: objectId, name: "Svijeća", category: .ukrasi, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? { InfrastructureShapes.candle() }
     static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool { true }
@@ -125,7 +125,7 @@ enum OrnamentalTree: PlaceableSceneKitObject {
     static let displayCode = "US"
     static var gameObject: GameObject {
         let d = ObjectDimensions.ornamentalTree
-        return GameObject(id: objectId, name: "Ukrasno stablo", category: .infrastruktura, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
+        return GameObject(id: objectId, name: "Ukrasno stablo", category: .ukrasi, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? { InfrastructureShapes.ornamentalTree() }
     static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool { true }
@@ -136,7 +136,7 @@ enum Fountain: PlaceableSceneKitObject {
     static let displayCode = "FO"
     static var gameObject: GameObject {
         let d = ObjectDimensions.fountain
-        return GameObject(id: objectId, name: "Fontana", category: .infrastruktura, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
+        return GameObject(id: objectId, name: "Fontana", category: .ukrasi, width: d.cellWidth, height: d.cellHeight, displayCode: displayCode, modelAssetName: nil)
     }
     static func loadSceneKitNode(from bundle: Bundle = .main) -> SCNNode? { InfrastructureShapes.fountain() }
     static func reapplyTexture(to node: SCNNode, bundle: Bundle = .main) -> Bool { true }

@@ -2,7 +2,7 @@
 //  Stone.swift
 //  Feudalism
 //
-//  Privremeni placeholder: kamenolom 2×2, visina 2. Kasnije zamijeniti stvarnim modelom.
+//  Privremeni placeholder: kamenolom 4×4. Kasnije zamijeniti stvarnim modelom.
 //
 
 import Foundation
