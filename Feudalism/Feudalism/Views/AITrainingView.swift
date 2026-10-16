@@ -113,12 +113,28 @@ final class TrainingSession: ObservableObject {
     @Published var pendingExperimentLordId: String? = nil
     /// Brojač — svaki klik pouzdano otvara izbor mape (ne snimke).
     @Published var experimentSetupTick: Int = 0
+    /// Lord za solo trening setup (mapa + resursi).
+    @Published var pendingSoloTrainingLordId: String? = nil
+    /// Brojač — otvara SoloSetup za solo trening.
+    @Published var soloTrainingSetupTick: Int = 0
+    /// Cilj partije u treningu (ekonomski / vojni).
+    @Published var trainingGoal: TrainingGoal = .standard
+    @Published var goalKindFilter: TrainingGoalKind = .economic
 
     /// Otvori izbor mape i resursa prije eksperimentalne partije.
     func requestExperimentMatchSetup() {
         guard let id = selectedLords.first, selectedLords.count == 1 else { return }
+        pendingSoloTrainingLordId = nil
         pendingExperimentLordId = id
         experimentSetupTick += 1
+    }
+
+    /// Otvori izbor mape i resursa prije solo treninga.
+    func requestSoloTrainingSetup() {
+        guard let id = selectedLords.first, selectedLords.count == 1 else { return }
+        pendingExperimentLordId = nil
+        pendingSoloTrainingLordId = id
+        soloTrainingSetupTick += 1
     }
 
     /// Partija gotova → otvori trening na Eksperimentiranje s pregledom poteza.
@@ -314,11 +330,12 @@ struct AITrainingView: View {
 
     private var soloLiveMode: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Označi točno jednog lorda. On igra Solo; kad nešto napravi, vrijeme stane — Dobro ga nagrađuje, Loše kažnjava i vraća potez unatrag.")
+            Text("Označi točno jednog lorda, postavi cilj, pa izaberi mapu. On igra; kad nešto napravi, vrijeme stane — Dobro nagrađuje, Loše kažnjava i vraća potez.")
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.7))
+            trainingGoalPicker
             actionButton(
-                "Pokreni solo trening",
+                "Izaberi mapu i pokreni",
                 enabled: session.selectedLords.count == 1 && !session.training
             ) { startSoloLive() }
             if session.selectedLords.count != 1 {
@@ -342,6 +359,7 @@ struct AITrainingView: View {
                 Text("Otvori se izbor mape (ne snimke) i resursa. Zatim gledaj lorda — kamera slobodna. Kad završiš, Da / Ne za učenje.")
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.7))
+                trainingGoalPicker
                 actionButton(
                     "Izaberi mapu i pokreni eksperiment",
                     enabled: session.selectedLords.count == 1 && !session.training
@@ -1035,10 +1053,109 @@ struct AITrainingView: View {
     }
 
     private func startSoloLive() {
-        guard let id = session.selectedLords.first, session.selectedLords.count == 1 else { return }
-        statusLine = "Solo trening pokrenut."
+        guard session.selectedLords.count == 1 else { return }
+        statusLine = "Solo trening · \(session.trainingGoal.summary) — izaberi mapu…"
         session.setProgress(.soloLive, 0.05)
-        gameState.startSoloTrainingSession(profileId: id)
+        session.requestSoloTrainingSetup()
+    }
+
+    /// Cilj: ekonomski / vojni + predložak + iznos.
+    private var trainingGoalPicker: some View {
+        let presets = TrainingGoalPreset.presets(for: session.goalKindFilter)
+        let goal = session.trainingGoal
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Cilj")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.9))
+            HStack(spacing: 8) {
+                ForEach(TrainingGoalKind.allCases) { kind in
+                    Button {
+                        session.goalKindFilter = kind
+                        if let first = TrainingGoalPreset.presets(for: kind).first {
+                            session.trainingGoal = TrainingGoal(preset: first)
+                        }
+                    } label: {
+                        Label(kind.displayName, systemImage: kind.systemImage)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(session.goalKindFilter == kind ? .black : .white.opacity(0.9))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(
+                                session.goalKindFilter == kind
+                                ? Color.yellow.opacity(0.9)
+                                : Color.white.opacity(0.1),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            HStack(spacing: 8) {
+                ForEach(presets) { preset in
+                    Button {
+                        session.trainingGoal = TrainingGoal(preset: preset)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(preset.title, systemImage: preset.systemImage)
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(preset.detail)
+                                .font(.system(size: 10))
+                                .opacity(0.8)
+                        }
+                        .foregroundStyle(goal.preset == preset ? .black : .white.opacity(0.9))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            goal.preset == preset
+                            ? Color.yellow.opacity(0.85)
+                            : Color.white.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 8)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            HStack(spacing: 10) {
+                Text("Iznos")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.7))
+                Button {
+                    let p = goal.preset
+                    session.trainingGoal = TrainingGoal(
+                        preset: p,
+                        target: goal.target - p.targetStep
+                    )
+                } label: {
+                    Image(systemName: "minus")
+                        .frame(width: 32, height: 32)
+                        .background(Color.white.opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.plain)
+                Text("\(goal.target) \(goal.preset.unitLabel)")
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .frame(minWidth: 100)
+                Button {
+                    let p = goal.preset
+                    session.trainingGoal = TrainingGoal(
+                        preset: p,
+                        target: goal.target + p.targetStep
+                    )
+                } label: {
+                    Image(systemName: "plus")
+                        .frame(width: 32, height: 32)
+                        .background(Color.white.opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.plain)
+                Text(goal.summary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
+            }
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func setJudgment(_ id: String, quality: DecisionQuality) {

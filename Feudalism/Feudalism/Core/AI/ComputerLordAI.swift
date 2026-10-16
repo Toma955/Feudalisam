@@ -59,13 +59,26 @@ final class ComputerLordAI {
         let exploring = gameState.isExperimentMatchActive
         let stateFeatures = AILordStateEncoder.encode(from: gameState)
         let logits = weights.forward(stateFeatures: stateFeatures).logits
-        let ranked = exploring
+        var ranked = exploring
             ? exploreRankedActions(logits: logits, vocabulary: vocabulary, temperature: 1.25)
             : rankedActions(logits: logits, vocabulary: vocabulary)
-        let tag = exploring ? "AI (istražuje)" : "AI"
+
+        let goal = gameState.activeTrainingGoal
+        let goalDone = goal.map { $0.isCompleted(in: gameState, faction: realmId) } ?? true
+        if let goal, !goalDone {
+            applyTrainingGoalBias(&ranked, goal: goal)
+        }
+
+        let tag: String = {
+            if let goal, !goalDone { return "AI (cilj: \(goal.summary))" }
+            if exploring { return "AI (istražuje)" }
+            return "AI"
+        }()
 
         for (actionId, score) in ranked {
             if actionId == "action:wait" {
+                // S aktivnim ciljem — čekanje tek ako ništa drugo nije izvedivo.
+                if let goal, !goalDone { continue }
                 return ("\(tag): čeka.", .wait())
             }
             if actionId.hasPrefix("action:build:") {
@@ -80,6 +93,47 @@ final class ComputerLordAI {
         }
 
         return ("\(tag): nema izvedivog poteza.", .wait())
+    }
+
+    /// Podigni score akcija koje vode prema trening-cilju (inače neural ne “zna” zadatak).
+    private func applyTrainingGoalBias(
+        _ ranked: inout [(actionId: String, score: Float)],
+        goal: TrainingGoal
+    ) {
+        let preferred = preferredActionIds(for: goal)
+        guard !preferred.isEmpty else { return }
+        let preferredSet = Set(preferred)
+        for i in ranked.indices {
+            if preferredSet.contains(ranked[i].actionId) {
+                ranked[i].score += 12
+            } else if ranked[i].actionId == "action:wait" {
+                ranked[i].score -= 4
+            }
+        }
+        ranked.sort { $0.score > $1.score }
+    }
+
+    private func preferredActionIds(for goal: TrainingGoal) -> [String] {
+        switch goal.preset {
+        case .buildAppleFarm:
+            if let oid = goal.preset.objectId {
+                return ["action:build:\(oid)"]
+            }
+            return []
+        case .earnGold:
+            return [
+                "action:build:\(AppleOrchard.objectId)",
+                "action:build:\(Farm.objectId)",
+                "action:build:\(Market.objectId)",
+                "action:build:\(Lager.objectId)",
+                "action:build:\(Smocnica.objectId)"
+            ]
+        case .trainSoldiers:
+            return [
+                "action:build:\(Training.objectId)",
+                "action:build:\(House.objectId)"
+            ]
+        }
     }
 
     /// Pohlepno: najviši logit prvi.

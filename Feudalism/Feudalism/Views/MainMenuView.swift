@@ -72,9 +72,14 @@ struct MainMenuView: View {
                         showResources: $soloShowResources,
                         showPersona: $soloShowPersona,
                         importTick: soloImportTick,
-                        experimentLordId: trainingSession.pendingExperimentLordId
+                        experimentLordId: trainingSession.pendingExperimentLordId,
+                        soloTrainingLordId: trainingSession.pendingSoloTrainingLordId
                     )
-                        .id(trainingSession.pendingExperimentLordId.map { "exp-\($0)" } ?? "solo")
+                        .id(
+                            trainingSession.pendingSoloTrainingLordId.map { "solo-train-\($0)" }
+                            ?? trainingSession.pendingExperimentLordId.map { "exp-\($0)" }
+                            ?? "solo"
+                        )
                         .environmentObject(gameState)
                         .ignoresSafeArea(edges: .bottom)
                         .transition(.asymmetric(
@@ -200,17 +205,26 @@ struct MainMenuView: View {
                 soloShowResources = false
                 soloShowPersona = false
                 islandExpanded = false
-                // Odgodi: remount eksperimenta (false→true) ne smije obrisati pending lorda.
-                let lordId = trainingSession.pendingExperimentLordId
+                // Odgodi: remount (false→true) ne smije obrisati pending lorda.
+                let expLord = trainingSession.pendingExperimentLordId
+                let soloLord = trainingSession.pendingSoloTrainingLordId
                 DispatchQueue.main.async {
                     guard !showSoloSetup else { return }
-                    guard lordId != nil,
-                          trainingSession.pendingExperimentLordId == lordId,
-                          gameState.isShowingMainMenu,
-                          !gameState.isExperimentMatchActive else { return }
-                    trainingSession.pendingExperimentLordId = nil
-                    withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) {
-                        openIslandPage(.training)
+                    guard gameState.isShowingMainMenu else { return }
+                    if let lordId = expLord,
+                       trainingSession.pendingExperimentLordId == lordId,
+                       !gameState.isExperimentMatchActive {
+                        trainingSession.pendingExperimentLordId = nil
+                        withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) {
+                            openIslandPage(.training)
+                        }
+                    } else if let lordId = soloLord,
+                              trainingSession.pendingSoloTrainingLordId == lordId,
+                              !gameState.isSoloTrainingActive {
+                        trainingSession.pendingSoloTrainingLordId = nil
+                        withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) {
+                            openIslandPage(.training)
+                        }
                     }
                 }
             }
@@ -228,24 +242,11 @@ struct MainMenuView: View {
         }
         .onChange(of: trainingSession.experimentSetupTick) { tick in
             guard tick > 0, trainingSession.pendingExperimentLordId != nil else { return }
-            // Prvo zatvori paneli, pa u sljedećem ticku otvori Solo mape (izbjegni race s islandom).
-            showPostavke = false
-            showCampaign = false
-            showAILords = false
-            showMapEditorChoice = false
-            showAbout = false
-            islandPage = .none
-            islandExpanded = false
-            soloShowResources = false
-            soloShowPersona = false
-            if showSoloSetup {
-                showSoloSetup = false
-            }
-            DispatchQueue.main.async {
-                withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) {
-                    showSoloSetup = true
-                }
-            }
+            openTrainingMapSetup()
+        }
+        .onChange(of: trainingSession.soloTrainingSetupTick) { tick in
+            guard tick > 0, trainingSession.pendingSoloTrainingLordId != nil else { return }
+            openTrainingMapSetup()
         }
         .onChange(of: showAbout) { open in
             if open {
@@ -317,6 +318,27 @@ struct MainMenuView: View {
         withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) { showAbout = false }
     }
 
+    /// Solo trening / eksperiment: zatvori island, otvori SoloSetup (katalog mapa).
+    private func openTrainingMapSetup() {
+        showPostavke = false
+        showCampaign = false
+        showAILords = false
+        showMapEditorChoice = false
+        showAbout = false
+        islandPage = .none
+        islandExpanded = false
+        soloShowResources = false
+        soloShowPersona = false
+        if showSoloSetup {
+            showSoloSetup = false
+        }
+        DispatchQueue.main.async {
+            withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) {
+                showSoloSetup = true
+            }
+        }
+    }
+
     private func openTrainingIslandIfRequested() {
         guard trainingSession.jumpToTraining || trainingSession.experimentReviewMatchId != nil else { return }
         trainingSession.jumpToTraining = false
@@ -344,7 +366,7 @@ struct MainMenuView: View {
             dockTile(title: L("menu_solo"), icon: "play.circle.fill", id: "menu_solo") {
                 withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) { showSoloSetup = true }
             }
-            dockTile(title: L("menu_campaign"), icon: "flag.fill", id: "menu_campaign") {
+            dockTile(title: L("menu_campaign"), icon: "shield.lefthalf.filled", id: "menu_campaign") {
                 withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) { showCampaign = true }
             }
             dockTile(title: L("menu_new_game"), icon: "plus.circle.fill", id: "menu_new_game") {

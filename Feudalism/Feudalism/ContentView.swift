@@ -169,6 +169,7 @@ private enum ResourceStripMode {
 
 /// Donji bar solo treninga: pitanje + Da/Ne/Pokaži, ili mirno stanje (sivi gumbi, bez pitanja).
 private struct SoloTrainingJudgeBar: View {
+    @EnvironmentObject private var gameState: GameState
     var pending: SoloTrainingPending?
     var onJudge: (DecisionQuality) -> Void
     var onShow: () -> Void
@@ -178,6 +179,18 @@ private struct SoloTrainingJudgeBar: View {
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
+                if let goal = gameState.activeTrainingGoal,
+                   let faction = gameState.playerSeat?.id ?? gameState.realms.first?.id {
+                    let prog = goal.progress(in: gameState, faction: faction)
+                    Text("Cilj · \(goal.summary)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(goal.isCompleted(in: gameState, faction: faction)
+                                         ? Color(red: 0.55, green: 0.88, blue: 0.55)
+                                         : .yellow.opacity(0.85))
+                    Text("\(prog.current) / \(prog.target)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.55))
+                }
                 if let pending {
                     Text(pending.lordName)
                         .font(.system(size: 12, weight: .semibold))
@@ -187,7 +200,7 @@ private struct SoloTrainingJudgeBar: View {
                         .foregroundStyle(.white.opacity(0.95))
                         .lineLimit(2)
                         .minimumScaleFactor(0.8)
-                } else {
+                } else if gameState.activeTrainingGoal == nil {
                     Text("Solo trening")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.white.opacity(0.45))
@@ -850,7 +863,11 @@ struct ContentView: View {
                 gameState.focusSoloCameraOnCenter()
                 gameState.spawnRealmSeatsIfNeeded(animated: true)
                 gameState.beginMatchClock()
-                gameState.presentNextSupplyIfNeeded()
+                // Natpis / dolasci resursa tek kad je mapa stvarno spremna (ne dok traje loading overlay).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    guard gameState.isLevelReady else { return }
+                    gameState.presentNextSupplyIfNeeded()
+                }
                 AudioManager.shared.playMapMusicIfAvailable(volume: gameState.effectiveMusicVolume)
             } else {
                 gameStartTime = nil

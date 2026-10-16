@@ -41,13 +41,13 @@ enum GameModeKind: String, CaseIterable, Identifiable, Codable {
     var detail: String {
         switch self {
         case .soloBuild:
-            return "Sam gradiš: bez neprijatelja, bez napada, bez kampanje. Slobodna gradnja i gospodarstvo."
+            return "Sam gradiš: bez neprijatelja, bez napada, bez sukoba. Slobodna gradnja i gospodarstvo."
         case .infinity:
             return "Opet solo gradiš, ali neprijatelji dolaze u valovima i s vremenom se povećavaju. Cilj je izdržati što dulje."
         case .war:
-            return "Ratna kampanja: uništi neprijateljske kraljeve / dvorce. Odnosi su neprijateljski; vojska i obrana odlučuju."
+            return "Vojni sukob: uništi neprijateljske kraljeve / dvorce. Odnosi su neprijateljski; vojska i obrana odlučuju."
         case .economic:
-            return "Ekonomska kampanja: skupi i uplati dogovorenu riznicu. Odnosi se mogu mijenjati; trgovina i proizvodnja su ključ."
+            return "Ekonomski sukob: skupi i uplati dogovorenu riznicu. Odnosi se mogu mijenjati; trgovina i proizvodnja su ključ."
         case .diplomatic:
             return "Diplomatski dio: savezi, mir i pregovori. Cilj je urediti odnose i pobijediti bez (ili uz ograničen) rat."
         }

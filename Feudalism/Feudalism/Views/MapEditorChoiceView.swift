@@ -24,7 +24,11 @@ struct MapEditorChoiceView: View {
     @State private var mode: MapEditorEntryMode = .root
     @State private var selectedPreset: MapSizePreset = .size200
     @State private var mapNameDraft: String = ""
-    @State private var params = MapGenerationParams.default
+    @State private var params: MapGenerationParams = {
+        var p = MapGenerationParams.default
+        p.syncLandSeaFromLand()
+        return p
+    }()
     @State private var isWorking = false
     @State private var loadErrorMessage: String?
     @State private var entryToDelete: MapCatalogEntry?
@@ -141,20 +145,30 @@ struct MapEditorChoiceView: View {
                             .foregroundStyle(.white.opacity(0.6))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    sliderRow("Stabla", value: $params.trees)
-                    sliderRow("Od toga šuma", value: $params.forest)
+                    sectionLabel("Mapa (100%)")
+                    Text("Kopno + more = cijela mapa. Povećaj more → kopno se smanjuje.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.45))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    sliderRow("Kopno", value: landMassBinding)
+                    sliderRow("More", value: seaBinding)
 
                     Divider().background(Color.white.opacity(0.2))
 
-                    sliderRow("Kopno", value: $params.landMass)
-                    sliderRow("More / obala", value: $params.sea)
+                    sectionLabel("Od kopna")
+                    Text("Postoci se računaju od kopna (ne od cijele mape). Ostatak ostaje obično tlo.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.45))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     sliderRow("Rijeke", value: $params.rivers)
                     sliderRow("Jezera", value: $params.lakes)
                     sliderRow("Močvare", value: $params.swamps)
                     sliderRow("Plodna zemlja", value: $params.fertile)
+                    sliderRow("Pustinja", value: $params.desert)
                     sliderRow("Željezo", value: $params.iron)
                     sliderRow("Kamen", value: $params.stone)
-                    sliderRow("Pustinja", value: $params.desert)
+                    sliderRow("Stabla", value: $params.trees)
+                    sliderRow("Od toga šuma", value: $params.forest)
                     sliderRow("Brda (visina)", value: $params.hills)
 
                     HStack {
@@ -410,6 +424,34 @@ struct MapEditorChoiceView: View {
         .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
+    /// Kopno ↔ more: zbroj uvijek 100%.
+    private var landMassBinding: Binding<Double> {
+        Binding(
+            get: { params.landMass },
+            set: { newValue in
+                params.landMass = min(1, max(0, newValue))
+                params.syncLandSeaFromLand()
+            }
+        )
+    }
+
+    private var seaBinding: Binding<Double> {
+        Binding(
+            get: { params.sea },
+            set: { newValue in
+                params.sea = min(1, max(0, newValue))
+                params.syncLandSeaFromSea()
+            }
+        )
+    }
+
+    private func sectionLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.yellow.opacity(0.85))
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func sliderRow(_ title: String, value: Binding<Double>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -480,8 +522,11 @@ struct MapEditorChoiceView: View {
         }
         // Solo (1 start): uvijek solo slot; više startova → dual/trio…
         var gen = generation
-        if var g = gen, g.clampedStartPositions == 1 {
-            g.startPositions = 1
+        if var g = gen {
+            g.syncLandSeaFromLand()
+            if g.clampedStartPositions == 1 {
+                g.startPositions = 1
+            }
             gen = g
         }
         isWorking = true

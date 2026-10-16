@@ -243,6 +243,8 @@ final class GameState: ObservableObject {
     @Published var sandboxPersonaLordId: String? = nil
     /// Solo trening: AI igra, pauza na potezu, ti ocjenjuješ.
     @Published var isSoloTrainingActive: Bool = false
+    /// Cilj aktivnog treninga / eksperimenta (nil = nema zadanog cilja).
+    @Published var activeTrainingGoal: TrainingGoal? = nil
     /// Potez koji čeka Dobro / Loše / Pokaži.
     @Published var soloTrainingPending: SoloTrainingPending? = nil
     /// Pokaži: obični bar — ti klikneš građevinu, AI je stavlja gdje želi.
@@ -1397,6 +1399,7 @@ final class GameState: ObservableObject {
         soloTrainingPending = nil
         isSoloTrainingShowingCorrect = false
         isExperimentMatchActive = false
+        activeTrainingGoal = nil
         cancelOpeningSupplies()
         // Nakon remounta MainMenija (App prebaci view) — async da onAppear / tick uhvati pregled.
         if wasExperiment {
@@ -1895,16 +1898,9 @@ final class GameState: ObservableObject {
     }
 
     /// Trening: pokreni Solo s jednim AI lordom; on igra, ti ocjenjuješ.
-    func startSoloTrainingSession(profileId: String) {
-        guard AILordProfileStore.shared.profile(id: profileId) != nil else { return }
-        AILordProfileStore.shared.syncCatalogLaw()
-        sandboxPersonaLordId = profileId
-        isSoloTrainingActive = true
-        isExperimentMatchActive = false
-        soloTrainingPending = nil
-        isSoloTrainingShowingCorrect = false
-        isSandboxPlay = true
-        matchPresentation = .graphics
+    /// Bez mape — prazni Level (legacy). Preferiraj `startSoloTrainingWithPreparedMap`.
+    func startSoloTrainingSession(profileId: String, goal: TrainingGoal? = nil) {
+        guard prepareSoloTrainingSession(profileId: profileId, goal: goal) else { return }
         setRealms(makeSandboxRealms())
         currentLevelName = "Level"
         soloMapLoadedFromFile = false
@@ -1914,6 +1910,46 @@ final class GameState: ObservableObject {
         food = 0
         hay = 0
         hop = 0
+    }
+
+    /// Solo trening s mapom i resursima iz setupa (kao eksperiment).
+    func startSoloTrainingWithPreparedMap(
+        profileId: String,
+        map: GameMap,
+        loadedFromFile: Bool,
+        undergroundPlacements: [Placement] = [],
+        goal: TrainingGoal? = nil
+    ) {
+        guard prepareSoloTrainingSession(profileId: profileId, goal: goal) else { return }
+        setRealms(makeSandboxRealms())
+        gameMap = map.duplicated()
+        ensureUndergroundMap()
+        undergroundMap.replacePlacements(undergroundPlacements)
+        syncUndergroundWaterOccupation()
+        currentLevelName = nil
+        soloMapLoadedFromFile = loadedFromFile
+        if !loadedFromFile {
+            SceneKitLevelLoader.deleteSoloLevelFiles()
+        }
+        startNewGame()
+        food = 0
+        hay = 0
+        hop = 0
+    }
+
+    @discardableResult
+    private func prepareSoloTrainingSession(profileId: String, goal: TrainingGoal?) -> Bool {
+        guard AILordProfileStore.shared.profile(id: profileId) != nil else { return false }
+        AILordProfileStore.shared.syncCatalogLaw()
+        sandboxPersonaLordId = profileId
+        isSoloTrainingActive = true
+        isExperimentMatchActive = false
+        soloTrainingPending = nil
+        isSoloTrainingShowingCorrect = false
+        activeTrainingGoal = goal ?? TrainingSession.shared.trainingGoal
+        isSandboxPlay = true
+        matchPresentation = .graphics
+        return true
     }
 
     /// Eksperiment: lord igra kontinuirano (snima se). Na izlazu → popis poteza Da/Ne.
@@ -1965,6 +2001,7 @@ final class GameState: ObservableObject {
         isExperimentMatchActive = true
         soloTrainingPending = nil
         isSoloTrainingShowingCorrect = false
+        activeTrainingGoal = TrainingSession.shared.trainingGoal
         isSandboxPlay = true
         recordThisMatch = true
         matchPresentation = .graphics
@@ -2069,6 +2106,47 @@ final class GameState: ObservableObject {
                 lordType: .human
             )
         ]
+    }
+
+    /// Sukob: mapa s 2+ startova; `realms` već poredani po startovima (Ja / AI s mape).
+    func startConflictWithPreparedMap(
+        map: GameMap,
+        loadedFromFile: Bool,
+        undergroundPlacements: [Placement] = [],
+        realms: [Realm],
+        initialGold: Int = 0,
+        initialWood: Int = 0,
+        initialIron: Int = 0,
+        initialStone: Int = 0,
+        initialFood: Int = 0,
+        initialHop: Int = 0,
+        initialHay: Int = 0
+    ) {
+        guard realms.count >= 2 else { return }
+        isSandboxPlay = false
+        selectedGameModeKind = .war
+        campaign = .standard
+        campaignResult = nil
+        matchPresentation = .graphics
+        setRealms(realms)
+        gameMap = map.duplicated()
+        undergroundMap = GameMap.makeFilledUnderground(rows: map.rows, cols: map.cols)
+        undergroundMap.replacePlacements(undergroundPlacements)
+        syncUndergroundWaterOccupation()
+        currentLevelName = nil
+        soloMapLoadedFromFile = loadedFromFile
+        if !loadedFromFile {
+            SceneKitLevelLoader.deleteSoloLevelFiles()
+        }
+        startNewGame()
+        resources.setStock(stone: 0, wood: 0, iron: 0, gold: max(0, initialGold))
+        queueStartGoods([
+            (.stone, initialStone), (.wood, initialWood), (.iron, initialIron),
+            (.food, initialFood), (.hop, initialHop), (.hay, initialHay)
+        ])
+        food = 0
+        hay = 0
+        hop = 0
     }
 
     /// Solo graditelj: kreni s već pripremljenom mapom (učitanom u izborniku).

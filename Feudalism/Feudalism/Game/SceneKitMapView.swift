@@ -231,6 +231,21 @@ private func makeTerrainGeometryWithHeights(gameMap: GameMap) -> SCNGeometry? {
         normals[ic].x += n.x; normals[ic].y += n.y; normals[ic].z += n.z
     }
     var sideBottomIndices: [Int32] = []
+    func addSideQuad(_ v: [SCNVector3], _ n: SCNVector3, winding: [Int], into indices: inout [Int32]) {
+        let b = Int32(vertices.count)
+        vertices.append(contentsOf: v)
+        for _ in 0..<4 { normals.append(n); colors.append(contentsOf: [1, 1, 1]) }
+        // UV: U duž ruba, V = dubina podzemlja (0 = površina, 1 = dno).
+        let uSpan = max(0.15, hypot(v[1].x - v[0].x, v[1].y - v[0].y) / 4)
+        uvs.append(CGPoint(x: 0, y: 0))
+        uvs.append(CGPoint(x: uSpan, y: 0))
+        uvs.append(CGPoint(x: uSpan, y: 1))
+        uvs.append(CGPoint(x: 0, y: 1))
+        indices.append(contentsOf: [
+            b + Int32(winding[0]), b + Int32(winding[1]), b + Int32(winding[2]),
+            b + Int32(winding[0]), b + Int32(winding[2]), b + Int32(winding[3])
+        ])
+    }
     for r in 0..<rows {
         for c in 0..<cols {
             let h00 = gameMap.vertexHeightAt(vertexRow: r, vertexCol: c)
@@ -243,25 +258,16 @@ private func makeTerrainGeometryWithHeights(gameMap: GameMap) -> SCNGeometry? {
             let x1 = -halfW + CGFloat(c + 1) * stepW
             let z0 = -halfH + CGFloat(r) * stepH
             let z1 = -halfH + CGFloat(r + 1) * stepH
-            func addQuad(_ v: [SCNVector3], _ n: SCNVector3, winding: [Int]) {
-                let b = Int32(vertices.count)
-                vertices.append(contentsOf: v)
-                for _ in 0..<4 { normals.append(n); colors.append(contentsOf: [1, 1, 1]) }
-                uvs.append(CGPoint(x: 0, y: 0))
-                uvs.append(CGPoint(x: 1, y: 0))
-                uvs.append(CGPoint(x: 1, y: 1))
-                uvs.append(CGPoint(x: 0, y: 1))
-                sideBottomIndices.append(contentsOf: [b + Int32(winding[0]), b + Int32(winding[1]), b + Int32(winding[2]), b + Int32(winding[0]), b + Int32(winding[2]), b + Int32(winding[3])])
-            }
-            // Donja ploča (z = baseZ), normala (0,0,-1)
-            addQuad([SCNVector3(x0, -z0, baseZ), SCNVector3(x1, -z0, baseZ), SCNVector3(x1, -z1, baseZ), SCNVector3(x0, -z1, baseZ)], SCNVector3(0, 0, -1), winding: [0, 2, 1, 3])
-            // 4 bočne strane (gornji rub po vertex visinama)
-            addQuad([SCNVector3(x0, -z0, baseZ), SCNVector3(x1, -z0, baseZ), SCNVector3(x1, -z0, h01), SCNVector3(x0, -z0, h00)], SCNVector3(0, -1, 0), winding: [0, 1, 2, 3])
-            addQuad([SCNVector3(x0, -z1, baseZ), SCNVector3(x1, -z1, baseZ), SCNVector3(x1, -z1, h11), SCNVector3(x0, -z1, h10)], SCNVector3(0, 1, 0), winding: [0, 2, 1, 3])
-            addQuad([SCNVector3(x0, -z0, baseZ), SCNVector3(x0, -z1, baseZ), SCNVector3(x0, -z1, h10), SCNVector3(x0, -z0, h00)], SCNVector3(-1, 0, 0), winding: [0, 2, 1, 3])
-            addQuad([SCNVector3(x1, -z0, baseZ), SCNVector3(x1, -z1, baseZ), SCNVector3(x1, -z1, h11), SCNVector3(x1, -z0, h01)], SCNVector3(1, 0, 0), winding: [0, 1, 2, 3])
+            addSideQuad([SCNVector3(x0, -z0, baseZ), SCNVector3(x1, -z0, baseZ), SCNVector3(x1, -z1, baseZ), SCNVector3(x0, -z1, baseZ)], SCNVector3(0, 0, -1), winding: [0, 2, 1, 3], into: &sideBottomIndices)
+            addSideQuad([SCNVector3(x0, -z0, baseZ), SCNVector3(x1, -z0, baseZ), SCNVector3(x1, -z0, h01), SCNVector3(x0, -z0, h00)], SCNVector3(0, -1, 0), winding: [0, 1, 2, 3], into: &sideBottomIndices)
+            addSideQuad([SCNVector3(x0, -z1, baseZ), SCNVector3(x1, -z1, baseZ), SCNVector3(x1, -z1, h11), SCNVector3(x0, -z1, h10)], SCNVector3(0, 1, 0), winding: [0, 2, 1, 3], into: &sideBottomIndices)
+            addSideQuad([SCNVector3(x0, -z0, baseZ), SCNVector3(x0, -z1, baseZ), SCNVector3(x0, -z1, h10), SCNVector3(x0, -z0, h00)], SCNVector3(-1, 0, 0), winding: [0, 2, 1, 3], into: &sideBottomIndices)
+            addSideQuad([SCNVector3(x1, -z0, baseZ), SCNVector3(x1, -z1, baseZ), SCNVector3(x1, -z1, h11), SCNVector3(x1, -z0, h01)], SCNVector3(1, 0, 0), winding: [0, 1, 2, 3], into: &sideBottomIndices)
         }
     }
+
+    // Rub mape: bez kafene “kutije” (EarthTiles fill 0.42/0.30/0.18).
+    // Vanjski zidovi + dno su prozirni / izostavljeni — vidi se SeaBasin (voda + stijena).
     let normalsN = normals.map { n -> SCNVector3 in
         let len = sqrt(n.x * n.x + n.y * n.y + n.z * n.z)
         guard len > 1e-6 else { return SCNVector3(0, 1, 0) }
@@ -412,8 +418,13 @@ private func makeHeightTerrainNode(gameMap: GameMap) -> SCNNode {
     let node = SCNNode()
     if let geo = makeTerrainGeometryWithHeights(gameMap: gameMap) {
         if geo.elements.count > 1 {
+            // Bokovi + rub mape = podzemni sloj (zemlja/stijena), ne bijeli strip.
             let sideMat = SCNMaterial()
-            sideMat.diffuse.contents = NSColor.white
+            sideMat.diffuse.contents = EarthTiles.undergroundFloorImage()
+                ?? NSColor(calibratedRed: 0.42, green: 0.30, blue: 0.18, alpha: 1)
+            sideMat.diffuse.wrapS = .repeat
+            sideMat.diffuse.wrapT = .repeat
+            sideMat.diffuse.contentsTransform = SCNMatrix4MakeScale(1, 1, 1)
             sideMat.ambient.contents = NSColor.white
             sideMat.specular.contents = NSColor.darkGray
             sideMat.isDoubleSided = true
@@ -3103,13 +3114,11 @@ struct SceneKitMapView: NSViewRepresentable {
                 }
             }
         } else if gameState.isMapEditorMode {
-            // Uvijek proceduralni teren: cols×40 (X) × rows×40 (Z) world jedinica. 1 ćelija = 40×40.
-            // Ne mijenjati eulerAngles – makeProceduralTerrainNode postavlja eulerAngles.x = -π/2 da ravnina leži u XZ (inače bi stajala pod 90°).
-            let w = effectiveMapWorldW(cols: cols)
-            let h = effectiveMapWorldH(rows: rows)
-            let proceduralTerrain = makeProceduralTerrainNode(width: w, height: h, terrainTexture: terrainTextureOnMainThread, gameMap: gameState.gameMap)
-            proceduralTerrain.position = SCNVector3Zero
-            scene.rootNode.addChildNode(proceduralTerrain)
+            // Isti mesh kao Solo: rupe za more + SeaBasin (korito 10 m, valovi), rub podzemlja.
+            // makeProceduralTerrainNode crta plavu ploču preko mora i nikad ne zove SeaBasin.
+            let terrain = makeHeightTerrainNode(gameMap: gameState.gameMap)
+            terrain.position = SCNVector3Zero
+            scene.rootNode.addChildNode(terrain)
             return
         } else {
             level = gameState.currentLevelName.flatMap { SceneKitLevelLoader.load(name: $0, bundle: .main) }
@@ -3600,6 +3609,8 @@ struct SceneKitMapView: NSViewRepresentable {
 
         scnView.scene = scene
         scnView.rendersContinuously = true
+        // Bez isPlaying scn_frame.time stoji → Metal valovi / animacije ne teku.
+        scnView.isPlaying = true
         applyRenderQuality(to: scnView, gameState: gameState)
         coord.gameState = gameState
         coord.mapViewContainer = container
@@ -3619,10 +3630,8 @@ struct SceneKitMapView: NSViewRepresentable {
         coord.lastTerrainHeightsChecksum = isTerrainEditMode
             ? terrainHeightsChecksum(gameMap: gameState.gameMap)
             : 0
-        DispatchQueue.main.async {
-            gameState.levelLoadingMessage = nil
-            gameState.isLevelReady = true
-        }
+        // Ne diži isLevelReady odmah — pričekaj par render frejmova da mesh/placemeni stignu.
+        coord.pendingLevelReadyFrames = 3
 
         container.onPanStart = { _ in }
         container.onPanLock = { [gameState] worldDX, worldDZ in
@@ -4193,7 +4202,10 @@ struct SceneKitMapView: NSViewRepresentable {
             // Element 0 = gornja ploha (oldMat), element 1 = bočne + donja ploča (sideMat). SceneKit: materials[i] → element i.
             if numElements > 1 {
                 let sideMat = SCNMaterial()
-                sideMat.diffuse.contents = NSColor.white
+                sideMat.diffuse.contents = EarthTiles.undergroundFloorImage()
+                    ?? NSColor(calibratedRed: 0.42, green: 0.30, blue: 0.18, alpha: 1)
+                sideMat.diffuse.wrapS = .repeat
+                sideMat.diffuse.wrapT = .repeat
                 sideMat.ambient.contents = NSColor.white
                 sideMat.specular.contents = NSColor.darkGray
                 sideMat.isDoubleSided = true
@@ -5505,10 +5517,21 @@ struct SceneKitMapView: NSViewRepresentable {
         var pantryStockKey = ""
         var warehouseStockKey = ""
         var lastWarehouseEpoch = -1
+        /// Nakon makeNSView: čekaj N frejmova pa tek onda skini loading overlay / pusti intro animacije.
+        var pendingLevelReadyFrames: Int = 0
 
         func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
             guard !retired, gameState?.isShowingMainMenu != true else { return }
             PerformanceMonitor.shared.noteFrame(at: time)
+            if pendingLevelReadyFrames > 0 {
+                pendingLevelReadyFrames -= 1
+                if pendingLevelReadyFrames == 0, let gs = gameState, !gs.isLevelReady {
+                    DispatchQueue.main.async {
+                        gs.levelLoadingMessage = nil
+                        gs.isLevelReady = true
+                    }
+                }
+            }
             guard let cam = cameraNode, let target = cameraTarget else { return }
             let targetZoom: CGFloat
             let pan: CGPoint

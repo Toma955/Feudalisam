@@ -84,6 +84,24 @@ struct MapCatalogEntry: Codable, Identifiable {
         if tags.contains(where: { $0.lowercased().contains(q) }) { return true }
         return false
     }
+
+    /// Mapa za Sukob: 2+ igrača (slot dual+, ili tagovi rata / ekonomije / diplomacije).
+    var isConflictEligible: Bool {
+        if slot != MapEditorSlot.solo.rawValue { return true }
+        let multi: Set<String> = [
+            "war", "economic", "diplomatic",
+            "dual", "trio", "quatro", "five", "six",
+            "1v1", "2", "3", "4", "5", "6"
+        ]
+        if tags.contains(where: { multi.contains($0.lowercased()) }) { return true }
+        return conflictSuggestedPlayerCount >= 2
+    }
+
+    /// Najveći broj iz `suggestedPlayers` (npr. "1-6" → 6, "2" → 2).
+    var conflictSuggestedPlayerCount: Int {
+        let digits = suggestedPlayers.split { !$0.isNumber }.compactMap { Int($0) }
+        return digits.max() ?? 1
+    }
 }
 
 /// Cijeli katalog – lista unosa; sprema se u map_catalog.json u Maps/.

@@ -553,11 +553,11 @@ struct PadPreviewView: NSViewRepresentable {
         plane.widthSegmentCount = 42
         plane.heightSegmentCount = 42
         let water = SCNMaterial()
-        water.program = sea ? RiverWaterShader.seaProgram : RiverWaterShader.program
-        water.blendMode = .alpha
-        water.isDoubleSided = true
-        water.writesToDepthBuffer = false
-        water.lightingModel = .constant
+        if sea {
+            RiverWaterShader.applySeaSurfaceWaves(to: water)
+        } else {
+            RiverWaterShader.applyRiverSurface(to: water)
+        }
         plane.materials = [water]
         let surface = SCNNode(geometry: plane)
         surface.eulerAngles.x = -.pi / 2

@@ -19,8 +19,8 @@ enum UndergroundTerrain {
     /// Visina potpuno popunjenog podzemlja (metri). Nova mapa uvijek kreće s ovom vrijednošću.
     static let filledHeight: CGFloat = 10
 
-    /// Zadana dubina mora (metri) kad se označi površina bez eksplicitne dubine.
-    static let defaultSeaDepth: CGFloat = 5
+    /// Zadana dubina mora (metri) = puni podzemni sloj (10 kocki).
+    static let defaultSeaDepth: CGFloat = filledHeight
     /// Raspon dubine mora.
     static let seaDepthMin: CGFloat = 1
     static let seaDepthMax: CGFloat = 10

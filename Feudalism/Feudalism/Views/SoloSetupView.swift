@@ -36,6 +36,8 @@ struct SoloSetupView: View {
     var importTick: Int = 0
     /// Ako nije nil — eksperimentalna partija (mapa + resursi; osoba i snimanje su fiksirani).
     var experimentLordId: String? = nil
+    /// Ako nije nil — solo trening (mapa + resursi; AI lord + cilj iz TrainingSession).
+    var soloTrainingLordId: String? = nil
     @State private var selected: SoloMapChoice?
     @State private var catalogRevision = 0
     @State private var entryToDelete: MapCatalogEntry?
@@ -85,16 +87,18 @@ struct SoloSetupView: View {
     private var canStart: Bool { preparedMap != nil && loadProgress >= 1 }
 
     private var isExperimentSetup: Bool { experimentLordId != nil }
+    private var isSoloTrainingSetup: Bool { soloTrainingLordId != nil }
+    private var isTrainingMapSetup: Bool { isExperimentSetup || isSoloTrainingSetup }
 
     private var barHiddenItems: Set<SoloSetupBarItem> {
-        isExperimentSetup ? [.persona, .record] : []
+        isTrainingMapSetup ? [.persona, .record] : []
     }
 
     private var resolvedPage: SoloSetupPage {
         switch barSelection {
         case .back, .maps, .record, .start: return .maps
         case .resources: return .resources
-        case .persona: return isExperimentSetup ? .maps : .persona
+        case .persona: return isTrainingMapSetup ? .maps : .persona
         }
     }
 
@@ -106,9 +110,9 @@ struct SoloSetupView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             loadDefaultsFromFile()
-            if let lordId = experimentLordId {
+            if let lordId = experimentLordId ?? soloTrainingLordId {
                 gameState.sandboxPersonaLordId = lordId
-                gameState.recordThisMatch = true
+                gameState.recordThisMatch = isExperimentSetup
                 showPersona = false
                 if barSelection == .persona { barSelection = .maps }
             }
@@ -159,12 +163,14 @@ struct SoloSetupView: View {
 
     private var setupBody: some View {
         VStack(spacing: 12) {
-            if isExperimentSetup {
+            if isTrainingMapSetup {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Eksperiment — izaberi mapu")
+                    Text(isSoloTrainingSetup ? "Solo trening — izaberi mapu" : "Eksperiment — izaberi mapu")
                         .font(.custom("Georgia", size: 18))
                         .foregroundStyle(.white.opacity(0.95))
-                    Text("Ovo je katalog mapa, ne snimka partije. Zatim resursi → Pokreni.")
+                    Text(isSoloTrainingSetup
+                         ? "Katalog mapa. Cilj: \(TrainingSession.shared.trainingGoal.summary). Zatim resursi → Pokreni."
+                         : "Ovo je katalog mapa, ne snimka partije. Zatim resursi → Pokreni.")
                         .font(.system(size: 13))
                         .foregroundStyle(.white.opacity(0.65))
                 }
@@ -177,7 +183,7 @@ struct SoloSetupView: View {
                 case .resources:
                     resourcesSection
                 case .persona:
-                    if isExperimentSetup {
+                    if isTrainingMapSetup {
                         mapsPage
                     } else {
                         personaSection
@@ -231,7 +237,7 @@ struct SoloSetupView: View {
 
     private func syncBindingsFromBar() {
         showResources = (barSelection == .resources)
-        showPersona = !isExperimentSetup && (barSelection == .persona)
+        showPersona = !isTrainingMapSetup && (barSelection == .persona)
     }
 
     private func selectBarItem(_ item: SoloSetupBarItem) {
@@ -239,7 +245,7 @@ struct SoloSetupView: View {
         case .back:
             withAnimation(.easeInOut(duration: 0.28)) { isPresented = false }
         case .record:
-            guard !isExperimentSetup else { return }
+            guard !isTrainingMapSetup else { return }
             gameState.recordThisMatch.toggle()
             if gameState.recordThisMatch, gameState.isLevelReady, !gameState.isShowingMainMenu {
                 MatchHistoryStore.shared.beginRecording(from: gameState)
@@ -252,7 +258,7 @@ struct SoloSetupView: View {
             syncBindingsFromBar()
             page = resolvedPage
         case .persona:
-            guard !isExperimentSetup else { return }
+            guard !isTrainingMapSetup else { return }
             barSelection = item
             syncBindingsFromBar()
             page = resolvedPage
@@ -514,7 +520,17 @@ struct SoloSetupView: View {
     private func startSelected() {
         guard canStart, let map = preparedMap else { return }
         AudioManager.shared.stopIntroSoundtrack()
-        if let lordId = experimentLordId {
+        if let lordId = soloTrainingLordId {
+            gameState.startSoloTrainingWithPreparedMap(
+                profileId: lordId,
+                map: map,
+                loadedFromFile: preparedFromFile,
+                undergroundPlacements: preparedUnderground,
+                goal: TrainingSession.shared.trainingGoal
+            )
+            TrainingSession.shared.pendingSoloTrainingLordId = nil
+            TrainingSession.shared.setProgress(.soloLive, 0.12)
+        } else if let lordId = experimentLordId {
             gameState.startExperimentWithPreparedMap(
                 profileId: lordId,
                 map: map,
@@ -879,7 +895,7 @@ struct SoloSetupView: View {
     }
 }
 
-private struct EmptyMapThumbnail: View {
+struct EmptyMapThumbnail: View {
     var body: some View {
         ZStack {
             LinearGradient(

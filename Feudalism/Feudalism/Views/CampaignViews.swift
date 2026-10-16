@@ -13,7 +13,7 @@ struct CampaignSetupSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Kampanja")
+            Text("Sukob")
                 .font(.headline)
                 .foregroundStyle(.white.opacity(0.9))
             HStack(spacing: 10) {
@@ -145,8 +145,8 @@ struct DiplomacyPanel: View {
                 .buttonStyle(.plain)
             }
             Text(gameState.campaign.relationsFixed
-                 ? "Vojna kampanja: tko ti je neprijatelj ne mijenja se."
-                 : "Ekonomska kampanja: savezi se mogu mijenjati.")
+                 ? "Vojni sukob: tko ti je neprijatelj ne mijenja se."
+                 : "Ekonomski sukob: savezi se mogu mijenjati.")
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.7))
             if others.isEmpty {

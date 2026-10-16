@@ -10,30 +10,34 @@ import CoreGraphics
 import Foundation
 
 /// Parametri generacije (0…1). Veličina mape bira se zasebno (preset).
+///
+/// **Podjela mape:** `landMass + sea == 1` (cijela mapa).
+/// **Od kopna:** rijeke / jezera / močvare / plodno / rude / pustinja / stabla
+/// su udjeli **od ćelija kopna**, ne od cijele mape.
 struct MapGenerationParams: Equatable {
-    /// Koliko kopna vs mora (1 = skoro sve kopno).
-    var landMass: Double = 0.78
-    /// Jačina mora (obala / zaljevi).
-    var sea: Double = 0.35
-    /// Broj / gustoća rijeka.
-    var rivers: Double = 0.45
-    /// Jezera.
-    var lakes: Double = 0.30
-    /// Močvare (često uz vodu).
-    var swamps: Double = 0.25
-    /// Plodna zemlja.
-    var fertile: Double = 0.40
-    /// Željezna ruda (+ naslaga).
-    var iron: Double = 0.18
-    /// Kamen (+ naslaga).
-    var stone: Double = 0.22
-    /// Pustinja / pijesak.
-    var desert: Double = 0.12
-    /// Varijacija visine (brda).
+    /// Udio kopna na mapi (0…1). More = 1 − landMass.
+    var landMass: Double = 0.70
+    /// Udio mora na mapi (0…1). Uvijek `1 - landMass` nakon sync-a.
+    var sea: Double = 0.30
+    /// Udio kopna → rijeke (voda na kopnu).
+    var rivers: Double = 0.08
+    /// Udio kopna → jezera.
+    var lakes: Double = 0.06
+    /// Udio kopna → močvare.
+    var swamps: Double = 0.08
+    /// Udio kopna → plodna zemlja.
+    var fertile: Double = 0.22
+    /// Udio kopna → željezna ruda.
+    var iron: Double = 0.04
+    /// Udio kopna → kamen.
+    var stone: Double = 0.05
+    /// Udio kopna → pustinja.
+    var desert: Double = 0.08
+    /// Jačina brda (visina), ne udio površine.
     var hills: Double = 0.35
     /// Broj početnih pozicija: 1 = solo builder, 2…8 = više lordova.
     var startPositions: Int = 1
-    /// Gustoća stabala (0…1).
+    /// Gustoća stabala kao udio pogodnog kopna.
     var trees: Double = 0.28
     /// Koliki dio stabala ide u šume (grupe); ostatak je razbacan.
     var forest: Double = 0.55
@@ -41,6 +45,18 @@ struct MapGenerationParams: Equatable {
     var seed: UInt64 = UInt64.random(in: 1...UInt64.max)
 
     static let `default` = MapGenerationParams()
+
+    /// Drži `landMass + sea == 1` (izvor istine = landMass).
+    mutating func syncLandSeaFromLand() {
+        landMass = min(1, max(0, landMass))
+        sea = 1 - landMass
+    }
+
+    /// Drži `landMass + sea == 1` (izvor istine = sea).
+    mutating func syncLandSeaFromSea() {
+        sea = min(1, max(0, sea))
+        landMass = 1 - sea
+    }
 
     var clampedStartPositions: Int {
         min(GameMap.maxLordStarts, max(1, startPositions))
@@ -93,52 +109,50 @@ enum MapTerrainGenerator {
             }
         }
 
-        // 2) Bazno kopno / more (udaljenost od ruba + noise)
-        let landThresh = 1.0 - params.landMass * 0.85
-        let seaBoost = params.sea
-        for r in 0..<rows {
-            for c in 0..<cols {
-                let id = MapCoordinate(row: r, col: c).cellId
-                guard var cell = cells[id] else { continue }
-                let edge = edgeFactor(row: r, col: c, rows: rows, cols: cols)
-                let n = landNoise.fbm(x: Double(c) / 55, y: Double(r) / 55, octaves: 4)
-                let seaScore = edge * seaBoost * 1.2 + (1 - n) * 0.35
-                if seaScore > landThresh + 0.12 {
-                    cell.applySurface(.more)
-                    cell.seaDepth = UndergroundTerrain.defaultSeaDepth
-                    cell.resource = nil
-                } else {
-                    cell.applySurface(.tlo)
-                    cell.resource = nil
-                }
-                cells[id] = cell
-            }
-        }
+        // 2) Bazno kopno / more — točan udio ćelija (landMass + sea = 1).
+        var synced = params
+        synced.syncLandSeaFromLand()
+        let landFrac = synced.landMass
+        applyLandSeaQuota(
+            cells: &cells,
+            rows: rows,
+            cols: cols,
+            landFraction: landFrac,
+            noise: landNoise
+        )
+        let landCellCount = cells.values.reduce(0) { $0 + ($1.povrsina == .more ? 0 : 1) }
+        let landN = Double(max(1, landCellCount))
 
-        // 3) Jezera (mrlje vode na kopnu)
-        if params.lakes > 0.02 {
-            let count = max(1, Int(Double(min(rows, cols)) * params.lakes * 0.04))
-            for i in 0..<count {
+        // 3) Jezera — cilj ≈ lakes × kopno ćelija.
+        if params.lakes > 0.005, landCellCount > 0 {
+            var remaining = max(1, Int((landN * params.lakes).rounded()))
+            var i = 0
+            while remaining > 0, i < 80 {
+                defer { i += 1 }
                 var rng = SplitMix64(seed: seed &+ UInt64(i) &* 0x9E37)
-                let cr = Int(rng.next() % UInt64(max(1, rows)))
-                let cc = Int(rng.next() % UInt64(max(1, cols)))
-                let radius = max(2, Int(3 + params.lakes * 10))
-                paintBlob(
+                guard let (cr, cc) = randomLandCell(cells: cells, rows: rows, cols: cols, rng: &rng) else { break }
+                let radius = max(2, min(14, Int(2 + sqrt(Double(remaining)) * 0.45)))
+                let before = remaining
+                remaining -= paintBlobCount(
                     cells: &cells,
                     rows: rows, cols: cols,
                     centerRow: cr, centerCol: cc,
                     radius: radius,
                     noise: moistNoise,
                     surface: .voda,
-                    skipSea: true
+                    skipSea: true,
+                    maxCells: remaining
                 )
+                if remaining == before { break }
             }
         }
 
-        // 4) Rijeke (meandri)
-        if params.rivers > 0.02 {
-            let riverCount = max(1, Int(1 + params.rivers * 5))
-            let width = max(1, Int(1 + params.rivers * 2.5))
+        // 4) Rijeke — duljina / broj od udjela kopna.
+        if params.rivers > 0.005, landCellCount > 0 {
+            let targetCells = max(1, Int((landN * params.rivers).rounded()))
+            let width = max(1, min(3, Int(1 + params.rivers * 8)))
+            let cellsPerRiver = max(cols / 2, 40)
+            let riverCount = max(1, min(12, (targetCells + cellsPerRiver - 1) / cellsPerRiver))
             for i in 0..<riverCount {
                 carveRiver(
                     cells: &cells,
@@ -150,56 +164,49 @@ enum MapTerrainGenerator {
             }
         }
 
-        // 5) Močvare (uz vodu / vlažno)
-        if params.swamps > 0.02 {
-            for r in 0..<rows {
-                for c in 0..<cols {
-                    let id = MapCoordinate(row: r, col: c).cellId
-                    guard var cell = cells[id], !cell.povrsina.blocksWalking || cell.povrsina == .tlo else { continue }
-                    guard cell.povrsina == .tlo || cell.povrsina == .trava || cell.povrsina == .plodna else { continue }
-                    let nearWater = hasNeighborWater(cells: cells, row: r, col: c, rows: rows, cols: cols)
-                    let n = moistNoise.fbm(x: Double(c) / 28, y: Double(r) / 28, octaves: 2)
-                    let thresh = 1.0 - params.swamps * 0.55
-                    if (nearWater && n > thresh - 0.15) || n > thresh + 0.1 {
-                        cell.applySurface(.mocvara)
-                        cell.resource = nil
-                        cells[id] = cell
-                    }
-                }
-            }
+        // 5) Močvare — ≈ swamps × preostalo tlo (uz vodu jače).
+        if params.swamps > 0.005 {
+            paintLandFraction(
+                cells: &cells,
+                rows: rows, cols: cols,
+                fraction: params.swamps,
+                noise: moistNoise,
+                saltX: 0, saltY: 0,
+                scale: 28,
+                hosts: [.tlo, .trava, .plodna],
+                preferNearWater: true,
+                surface: .mocvara
+            )
         }
 
-        // 6) Plodno
-        if params.fertile > 0.02 {
-            let thresh = 1.0 - params.fertile * 0.7
-            for r in 0..<rows {
-                for c in 0..<cols {
-                    let id = MapCoordinate(row: r, col: c).cellId
-                    guard var cell = cells[id], cell.povrsina == .tlo else { continue }
-                    let n = landNoise.fbm(x: Double(c) / 32 + 9, y: Double(r) / 32 + 3, octaves: 2)
-                    if n > thresh {
-                        cell.applySurface(.plodna)
-                        cells[id] = cell
-                    }
-                }
-            }
+        // 6) Plodno — ≈ fertile × preostalo tlo.
+        if params.fertile > 0.005 {
+            paintLandFraction(
+                cells: &cells,
+                rows: rows, cols: cols,
+                fraction: params.fertile,
+                noise: landNoise,
+                saltX: 9, saltY: 3,
+                scale: 32,
+                hosts: [.tlo],
+                preferNearWater: false,
+                surface: .plodna
+            )
         }
 
-        // 7) Pustinja
-        if params.desert > 0.02 {
-            let thresh = 1.0 - params.desert * 0.65
-            for r in 0..<rows {
-                for c in 0..<cols {
-                    let id = MapCoordinate(row: r, col: c).cellId
-                    guard var cell = cells[id], cell.povrsina == .tlo else { continue }
-                    let n = landNoise.fbm(x: Double(c) / 45 + 2, y: Double(r) / 45 + 7, octaves: 2)
-                    if n > thresh {
-                        cell.applySurface(.pustinja)
-                        cell.resource = nil
-                        cells[id] = cell
-                    }
-                }
-            }
+        // 7) Pustinja — ≈ desert × preostalo tlo.
+        if params.desert > 0.005 {
+            paintLandFraction(
+                cells: &cells,
+                rows: rows, cols: cols,
+                fraction: params.desert,
+                noise: landNoise,
+                saltX: 2, saltY: 7,
+                scale: 45,
+                hosts: [.tlo],
+                preferNearWater: false,
+                surface: .pustinja
+            )
         }
 
         // 8) Željezo / kamen — nakon startova, ravnomjerno po lordu (applyDecorations).
@@ -233,12 +240,21 @@ enum MapTerrainGenerator {
         placeTrees(on: map, treeDensity: params.trees, forestShare: params.forest, seed: params.seed &+ 0x7EEE)
     }
 
-    /// Isti budžet željeza / kamena uz svaki start — fer raspodjela.
+    /// Isti budžet željeza / kamena uz svaki start — udio od kopna, fer po lordu.
     static func placeBalancedOres(on map: GameMap, iron: Double, stone: Double, seed: UInt64) {
         let starts = map.orderedLordStarts
         guard !starts.isEmpty else { return }
-        let ironPer = iron > 0.02 ? max(8, Int(14 + iron * 70)) : 0
-        let stonePer = stone > 0.02 ? max(8, Int(14 + stone * 70)) : 0
+        var landCells = 0
+        for r in 0..<map.rows {
+            for c in 0..<map.cols {
+                guard let cell = map.cell(row: r, col: c), cell.povrsina != .more else { continue }
+                landCells += 1
+            }
+        }
+        let lords = Double(max(1, starts.count))
+        let landN = Double(max(1, landCells))
+        let ironPer = iron > 0.005 ? max(1, Int((landN * iron / lords).rounded())) : 0
+        let stonePer = stone > 0.005 ? max(1, Int((landN * stone / lords).rounded())) : 0
         guard ironPer > 0 || stonePer > 0 else { return }
         var rng = SplitMix64(seed: seed)
         for (index, start) in starts.enumerated() {
@@ -409,8 +425,8 @@ enum MapTerrainGenerator {
         }
         guard !land.isEmpty else { return }
         let area = Double(land.count)
-        // ~0.4 % kopna pri density=1 na 200×200 ≈ stotine stabala.
-        let total = max(1, Int(area * treeDensity * 0.0045))
+        // treeDensity = udio pogodnog kopna (svaka “ćelija” ≈ jedno stablo uz dimenzije objekta).
+        let total = max(1, Int((area * treeDensity * 0.12).rounded()))
         let forestCount = Int(Double(total) * min(1, max(0, forestShare)))
         let scatteredCount = max(0, total - forestCount)
         var rng = SplitMix64(seed: seed)
@@ -544,6 +560,134 @@ enum MapTerrainGenerator {
 
     // MARK: - Helpers
 
+    /// Točan broj kopno/more ćelija prema `landFraction` (0…1).
+    private static func applyLandSeaQuota(
+        cells: inout [String: MapCell],
+        rows: Int,
+        cols: Int,
+        landFraction: Double,
+        noise: NoiseField
+    ) {
+        let total = rows * cols
+        let targetLand = min(total, max(0, Int((Double(total) * min(1, max(0, landFraction))).rounded())))
+        if targetLand <= 0 {
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    let id = MapCoordinate(row: r, col: c).cellId
+                    guard var cell = cells[id] else { continue }
+                    cell.applySurface(.more)
+                    cell.seaDepth = UndergroundTerrain.defaultSeaDepth
+                    cell.resource = nil
+                    cells[id] = cell
+                }
+            }
+            return
+        }
+        if targetLand >= total {
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    let id = MapCoordinate(row: r, col: c).cellId
+                    guard var cell = cells[id] else { continue }
+                    cell.applySurface(.tlo)
+                    cell.resource = nil
+                    cells[id] = cell
+                }
+            }
+            return
+        }
+
+        var ranked: [(id: String, score: Double)] = []
+        ranked.reserveCapacity(total)
+        for r in 0..<rows {
+            for c in 0..<cols {
+                let id = MapCoordinate(row: r, col: c).cellId
+                let edge = edgeFactor(row: r, col: c, rows: rows, cols: cols)
+                let n = noise.fbm(x: Double(c) / 55, y: Double(r) / 55, octaves: 4)
+                // Viši score → vjerojatnije kopno (unutrašnjost + visoki noise).
+                let landScore = n * 0.72 + (1.0 - edge) * 0.28
+                ranked.append((id, landScore))
+            }
+        }
+        ranked.sort { $0.score > $1.score }
+        var landIds = Set<String>(minimumCapacity: targetLand)
+        for i in 0..<targetLand {
+            landIds.insert(ranked[i].id)
+        }
+        for r in 0..<rows {
+            for c in 0..<cols {
+                let id = MapCoordinate(row: r, col: c).cellId
+                guard var cell = cells[id] else { continue }
+                if landIds.contains(id) {
+                    cell.applySurface(.tlo)
+                    cell.resource = nil
+                } else {
+                    cell.applySurface(.more)
+                    cell.seaDepth = UndergroundTerrain.defaultSeaDepth
+                    cell.resource = nil
+                }
+                cells[id] = cell
+            }
+        }
+    }
+
+    /// Oboboji ≈ `fraction` ćelija među host površinama (udio od trenutnog skupa).
+    private static func paintLandFraction(
+        cells: inout [String: MapCell],
+        rows: Int,
+        cols: Int,
+        fraction: Double,
+        noise: NoiseField,
+        saltX: Double,
+        saltY: Double,
+        scale: Double,
+        hosts: Set<PovrsinaType>,
+        preferNearWater: Bool,
+        surface: PovrsinaType
+    ) {
+        let frac = min(1, max(0, fraction))
+        guard frac > 0 else { return }
+        var candidates: [(id: String, score: Double)] = []
+        for r in 0..<rows {
+            for c in 0..<cols {
+                let id = MapCoordinate(row: r, col: c).cellId
+                guard let cell = cells[id], hosts.contains(cell.povrsina) else { continue }
+                var score = noise.fbm(x: Double(c) / scale + saltX, y: Double(r) / scale + saltY, octaves: 2)
+                if preferNearWater, hasNeighborWater(cells: cells, row: r, col: c, rows: rows, cols: cols) {
+                    score += 0.2
+                }
+                candidates.append((id, score))
+            }
+        }
+        guard !candidates.isEmpty else { return }
+        let want = max(1, Int((Double(candidates.count) * frac).rounded()))
+        candidates.sort { $0.score > $1.score }
+        for i in 0..<min(want, candidates.count) {
+            let id = candidates[i].id
+            guard var cell = cells[id] else { continue }
+            cell.applySurface(surface)
+            if surface == .mocvara || surface == .pustinja {
+                cell.resource = nil
+            }
+            cells[id] = cell
+        }
+    }
+
+    private static func randomLandCell(
+        cells: [String: MapCell],
+        rows: Int,
+        cols: Int,
+        rng: inout SplitMix64
+    ) -> (Int, Int)? {
+        for _ in 0..<40 {
+            let r = Int(rng.next() % UInt64(max(1, rows)))
+            let c = Int(rng.next() % UInt64(max(1, cols)))
+            if cells[MapCoordinate(row: r, col: c).cellId]?.povrsina != .more {
+                return (r, c)
+            }
+        }
+        return nil
+    }
+
     private static func edgeFactor(row: Int, col: Int, rows: Int, cols: Int) -> Double {
         let dr = Double(min(row, rows - 1 - row)) / Double(max(1, rows / 2))
         let dc = Double(min(col, cols - 1 - col)) / Double(max(1, cols / 2))
@@ -579,8 +723,33 @@ enum MapTerrainGenerator {
         surface: PovrsinaType,
         skipSea: Bool
     ) {
+        _ = paintBlobCount(
+            cells: &cells,
+            rows: rows, cols: cols,
+            centerRow: centerRow, centerCol: centerCol,
+            radius: radius,
+            noise: noise,
+            surface: surface,
+            skipSea: skipSea,
+            maxCells: Int.max
+        )
+    }
+
+    @discardableResult
+    private static func paintBlobCount(
+        cells: inout [String: MapCell],
+        rows: Int, cols: Int,
+        centerRow: Int, centerCol: Int,
+        radius: Int,
+        noise: NoiseField,
+        surface: PovrsinaType,
+        skipSea: Bool,
+        maxCells: Int
+    ) -> Int {
+        var painted = 0
         for r in max(0, centerRow - radius)...min(rows - 1, centerRow + radius) {
             for c in max(0, centerCol - radius)...min(cols - 1, centerCol + radius) {
+                guard painted < maxCells else { return painted }
                 let dr = r - centerRow, dc = c - centerCol
                 let dist = sqrt(Double(dr * dr + dc * dc))
                 let wobble = noise.value(x: Double(c) * 0.2, y: Double(r) * 0.2) * 1.5
@@ -588,14 +757,17 @@ enum MapTerrainGenerator {
                 let id = MapCoordinate(row: r, col: c).cellId
                 guard var cell = cells[id] else { continue }
                 if skipSea, cell.povrsina == .more { continue }
+                if cell.povrsina == surface { continue }
                 cell.applySurface(surface)
                 cell.resource = nil
                 if surface == .more {
                     cell.seaDepth = UndergroundTerrain.defaultSeaDepth
                 }
                 cells[id] = cell
+                painted += 1
             }
         }
+        return painted
     }
 
     private static func carveRiver(

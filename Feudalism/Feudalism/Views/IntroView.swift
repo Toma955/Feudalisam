@@ -2,7 +2,7 @@
 //  IntroView.swift
 //  Feudalism
 //
-//  Početna animacija: crni ekran, soundtrack, "Feudalism" slovo po slovo (veliki napis), zatim smanjenje i prikaz pozadine + izbornika.
+//  Početna animacija: prvo se sve učita, zatim "Feudalism" slovo po slovo, pa smanjenje u oblak + izbornik.
 //
 
 import SwiftUI
@@ -11,7 +11,7 @@ import AppKit
 private let titleFull = "Feudallinteligence"
 private let bigTitleFontSize: CGFloat = 140
 private let cloudTitleFontSize: CGFloat = 38
-/// Sporija animacija: slovo po slovo tijekom učitavanja.
+/// Sporija animacija: slovo po slovo nakon što je učitavanje gotovo.
 private let letterInterval: TimeInterval = 0.22
 private let moveToCloudDuration: TimeInterval = 0.58
 
@@ -26,10 +26,16 @@ struct IntroView: View {
     @State private var animationComplete: Bool = false
     /// Kad true, naslov animira gore u obli kvadrat (oblak), zatim onComplete.
     @State private var titleMovingToCloud: Bool = false
+    /// Animacija naslova kreće tek kad je učitavanje gotovo.
+    @State private var titleAnimationStarted: Bool = false
 
     private var visibleTitle: String {
         let n = min(visibleLetterCount, titleFull.count)
         return String(titleFull.prefix(n))
+    }
+
+    private var showTitle: Bool {
+        assetLoader.isLoaded && (titleAnimationStarted || titleMovingToCloud)
     }
 
     var body: some View {
@@ -43,83 +49,76 @@ struct IntroView: View {
                 .allowsHitTesting(menuOpacity > 0.99)
                 .environmentObject(gameState)
 
-            // Naslov: u centru veliki, pa animacija gore u oblak (obli kvadrat)
-            GeometryReader { geo in
-                let centerY = geo.size.height / 2
-                let cloudY: CGFloat = 6 + 37
-                VStack(spacing: 0) {
-                    Text(titleMovingToCloud ? titleFull : visibleTitle)
-                        .font(.custom("Georgia", size: titleMovingToCloud ? cloudTitleFontSize : bigTitleFontSize))
-                        .fontWeight(.bold)
-                        .foregroundStyle(.white.opacity(0.98))
-                        .shadow(color: .black.opacity(0.5), radius: titleMovingToCloud ? 2 : 4, x: 0, y: titleMovingToCloud ? 1 : 2)
-                        .padding(.horizontal, titleMovingToCloud ? 36 : 0)
-                        .padding(.vertical, titleMovingToCloud ? 18 : 0)
-                        .background(titleMovingToCloud ? AnyShapeStyle(Material.ultraThin) : AnyShapeStyle(Color.clear))
-                        .clipShape(RoundedRectangle(cornerRadius: titleMovingToCloud ? 20 : 0, style: .continuous))
-                        .shadow(color: .black.opacity(titleMovingToCloud ? 0.3 : 0), radius: titleMovingToCloud ? 12 : 0, y: titleMovingToCloud ? 6 : 0)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .position(x: geo.size.width / 2, y: titleMovingToCloud ? cloudY : centerY)
-                        .animation(.easeInOut(duration: moveToCloudDuration), value: titleMovingToCloud)
+            // Naslov: u centru veliki, pa animacija gore u oblak — samo nakon učitavanja.
+            if showTitle {
+                GeometryReader { geo in
+                    let centerY = geo.size.height / 2
+                    let cloudY: CGFloat = 6 + 37
+                    VStack(spacing: 0) {
+                        Text(titleMovingToCloud ? titleFull : visibleTitle)
+                            .font(.custom("Georgia", size: titleMovingToCloud ? cloudTitleFontSize : bigTitleFontSize))
+                            .fontWeight(.bold)
+                            .foregroundStyle(.white.opacity(0.98))
+                            .shadow(color: .black.opacity(0.5), radius: titleMovingToCloud ? 2 : 4, x: 0, y: titleMovingToCloud ? 1 : 2)
+                            .padding(.horizontal, titleMovingToCloud ? 36 : 0)
+                            .padding(.vertical, titleMovingToCloud ? 18 : 0)
+                            .background(titleMovingToCloud ? AnyShapeStyle(Material.ultraThin) : AnyShapeStyle(Color.clear))
+                            .clipShape(RoundedRectangle(cornerRadius: titleMovingToCloud ? 20 : 0, style: .continuous))
+                            .shadow(color: .black.opacity(titleMovingToCloud ? 0.3 : 0), radius: titleMovingToCloud ? 12 : 0, y: titleMovingToCloud ? 6 : 0)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .position(x: geo.size.width / 2, y: titleMovingToCloud ? cloudY : centerY)
+                            .animation(.easeInOut(duration: moveToCloudDuration), value: titleMovingToCloud)
 
-                    if !titleMovingToCloud { Spacer(minLength: 0).frame(maxHeight: .infinity) }
+                        if !titleMovingToCloud { Spacer(minLength: 0).frame(maxHeight: .infinity) }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.leading, 56)
+                    .padding(.trailing, 56)
+                    .padding(.top, 56)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.leading, 56)
-                .padding(.trailing, 56)
-                .padding(.top, 56)
+                .ignoresSafeArea()
             }
-            .ignoresSafeArea()
 
             if !assetLoader.isLoaded {
-                VStack(spacing: 8) {
+                VStack(spacing: 12) {
                     ProgressView(value: assetLoader.loadProgress)
                         .tint(.white)
-                        .frame(maxWidth: 280)
+                        .frame(maxWidth: 320)
                     Text(assetLoader.loadStatus.isEmpty ? "Učitavanje…" : assetLoader.loadStatus)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.9))
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .multilineTextAlignment(.center)
                 }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 16)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 48)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 18)
+                .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 14))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             }
         }
-        .onAppear { startSequence() }
-        .onChange(of: assetLoader.isLoaded) { _, loaded in
-            if loaded { tryComplete() }
+        .onAppear { beginLoading() }
+        .onChange(of: assetLoader.isLoaded) { loaded in
+            if loaded { startTitleAnimationIfNeeded() }
         }
-        .onChange(of: animationComplete) { _, done in
+        .onChange(of: animationComplete) { done in
             if done { tryComplete() }
         }
     }
 
-    /// Kad su animacija i učitavanje gotovi, prvo animiraj naslov gore u oblak, pa onComplete.
-    private func tryComplete() {
-        guard !didComplete else { return }
-        if animationComplete && assetLoader.isLoaded {
-            startMoveToCloud()
-        }
-    }
-
-    private func startMoveToCloud() {
-        guard !didComplete else { return }
-        visibleLetterCount = titleFull.count
-        titleMovingToCloud = true
-        menuOpacity = 1
-        DispatchQueue.main.asyncAfter(deadline: .now() + moveToCloudDuration) {
-            didComplete = true
-            onComplete()
-        }
-    }
-
-    /// Animacija naslova slovo po slovo; kad su sva slova i učitavanje gotovi, naslov ide gore u oblak.
-    private func startSequence() {
+    /// Samo učitavanje — bez animacije naslova dok se sve ne spremi.
+    private func beginLoading() {
         let volume = gameState.effectiveMusicVolume
         AudioManager.shared.playIntroSoundtrackIfAvailable(volume: volume)
-
         Task { await assetLoader.loadAllIfNeeded() }
+        if assetLoader.isLoaded {
+            startTitleAnimationIfNeeded()
+        }
+    }
+
+    private func startTitleAnimationIfNeeded() {
+        guard assetLoader.isLoaded, !titleAnimationStarted else { return }
+        titleAnimationStarted = true
+        visibleLetterCount = 0
+        animationComplete = false
 
         for i in 1...titleFull.count {
             DispatchQueue.main.asyncAfter(deadline: .now() + letterInterval * Double(i)) {
@@ -131,6 +130,24 @@ struct IntroView: View {
         let animationDuration = letterInterval * Double(titleFull.count) + 0.2
         DispatchQueue.main.asyncAfter(deadline: .now() + animationDuration) {
             animationComplete = true
+        }
+    }
+
+    /// Kad je animacija naslova gotova, naslov ide gore u oblak.
+    private func tryComplete() {
+        guard !didComplete else { return }
+        guard animationComplete, assetLoader.isLoaded else { return }
+        startMoveToCloud()
+    }
+
+    private func startMoveToCloud() {
+        guard !didComplete else { return }
+        visibleLetterCount = titleFull.count
+        titleMovingToCloud = true
+        menuOpacity = 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + moveToCloudDuration) {
+            didComplete = true
+            onComplete()
         }
     }
 }

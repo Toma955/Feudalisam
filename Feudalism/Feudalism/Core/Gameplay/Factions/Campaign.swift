@@ -2,9 +2,9 @@
 //  Campaign.swift
 //  Feudalism
 //
-//  Kampanja partije i odnosi među dvorcima. Rat je uvijek moguć: svaka dva dvorca su na početku neprijatelji.
-//  - Vojna kampanja: tko je kome neprijatelj ne mijenja se; pobjeđuješ kad su svi neprijatelji mrtvi (kralj pao).
-//  - Ekonomska kampanja: savezi se mogu sklapati i raskidati; pobjeđuješ kad u riznicu uplatiš zadani iznos.
+//  Sukob partije i odnosi među dvorcima. Rat je uvijek moguć: svaka dva dvorca su na početku neprijatelji.
+//  - Vojni sukob: tko je kome neprijatelj ne mijenja se; pobjeđuješ kad su svi neprijatelji mrtvi (kralj pao).
+//  - Ekonomski sukob: savezi se mogu sklapati i raskidati; pobjeđuješ kad u riznicu uplatiš zadani iznos.
 //    Uplata je tajna – nitko ne vidi koliko je drugi uplatio. Može se uplaćivati malo po malo ili odjednom.
 //  Pravila su ista za igrača i AI lordove.
 //
@@ -19,8 +19,8 @@ enum CampaignType: String, Codable, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .military: return "Vojna kampanja"
-        case .economic: return "Ekonomska kampanja"
+        case .military: return "Vojni sukob"
+        case .economic: return "Ekonomski sukob"
         }
     }
 
