@@ -143,7 +143,7 @@ enum PriceList {
         case .wool: return 3
         // Oružje / oprema
         case .leather: return 4
-        case .sword, .shield, .bow, .spear: return 6
+        case .sword, .shield, .bow, .spear, .crossbow: return 6
         case .horse: return 12
         }
     }

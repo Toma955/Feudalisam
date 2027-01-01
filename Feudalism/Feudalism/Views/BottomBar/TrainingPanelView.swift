@@ -94,6 +94,7 @@ struct TrainingPanelView: View {
     static func iconAsset(_ good: Good) -> String {
         switch good {
         case .bow: return "bow_and_sparrow_resouce"
+        case .crossbow: return "crosbow_resource"
         case .shield: return "shield_resource"
         case .sword: return "sword_resource"
         case .spear: return "spear_resource"
@@ -106,6 +107,7 @@ struct TrainingPanelView: View {
     static func iconSymbol(_ good: Good) -> String {
         switch good {
         case .bow: return "arrow.up.right"
+        case .crossbow: return "scope"
         case .shield: return "shield.fill"
         case .sword: return "line.diagonal"
         case .spear: return "line.diagonal.arrow"
@@ -217,6 +219,16 @@ struct SoldierIcon: View {
             Rectangle().fill(.white.opacity(0.7))
                 .frame(width: s * 0.012, height: s * 0.58)
                 .offset(x: s * 0.2, y: 0)
+        case .crossbow:
+            Rectangle().fill(wood)
+                .frame(width: s * 0.08, height: s * 0.46)
+                .offset(x: s * 0.26, y: s * 0.02)
+            Rectangle().fill(iron)
+                .frame(width: s * 0.34, height: s * 0.045)
+                .offset(x: s * 0.26, y: -s * 0.16)
+            Rectangle().fill(.white.opacity(0.75))
+                .frame(width: s * 0.28, height: s * 0.012)
+                .offset(x: s * 0.26, y: -s * 0.08)
         case .spear:
             Rectangle().fill(wood)
                 .frame(width: s * 0.04, height: s * 0.86)

@@ -22,7 +22,7 @@ enum Good: String, CaseIterable, Codable {
     case vegetables, grapes, spices, flowers
     case meat, chicken, sausages, milk, cheese, wool, hay
     case lucerne, sunflower, coffee, oil
-    case sword, shield, bow, spear, leather
+    case sword, shield, bow, spear, crossbow, leather
     case horse
 
     var displayName: String {
@@ -65,6 +65,7 @@ enum Good: String, CaseIterable, Codable {
         case .shield: return "štit"
         case .bow: return "luk"
         case .spear: return "koplje"
+        case .crossbow: return "samostrijel"
         case .leather: return "koža"
         case .horse: return "konj"
         }

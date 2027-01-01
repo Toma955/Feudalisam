@@ -340,6 +340,7 @@ enum TextMapCapture {
         switch type {
         case .archer: return 1
         case .armoredArcher: return 2
+        case .crossbowman: return 11
         case .spearman: return 3
         case .shieldSpearman: return 4
         case .swordsman: return 5

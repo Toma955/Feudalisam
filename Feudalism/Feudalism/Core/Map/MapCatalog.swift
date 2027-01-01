@@ -42,7 +42,7 @@ enum MapSizeCategory: String, Codable, CaseIterable, Identifiable {
 }
 
 /// Jedan unos u katalogu – jedna spremljena mapa.
-struct MapCatalogEntry: Codable, Identifiable {
+struct MapCatalogEntry: Codable, Identifiable, Equatable {
     /// Relativna staza, npr. "200x200/map_editor_solo.json".
     var path: String
     var rows: Int
@@ -206,6 +206,22 @@ enum MapCatalog {
     static func entry(path: String) -> MapCatalogEntry? {
         load().maps.first { $0.path == path }
     }
+
+    /// Filtriraj pa grupiraj unose za mrežu mapa po broju sudionika.
+    static func participantSections(
+        from entries: [MapCatalogEntry],
+        counts: [String: Int],
+        filter: MapParticipantFilter
+    ) -> [MapCatalogSection] {
+        MapParticipantBrowse.sections(from: entries, counts: counts, filter: filter)
+    }
+}
+
+/// Jedna skupina u mreži mapa.
+struct MapCatalogSection: Identifiable, Equatable {
+    var id: String
+    var title: String
+    var entries: [MapCatalogEntry]
 }
 
 // MARK: - Predloženi broj igrača i tagovi iz slota

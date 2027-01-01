@@ -39,6 +39,12 @@ final class PathFinder {
     var castleWalkCost: ((MapLayer, Int, Int) -> PathCellCost)?
     /// Prijelaz tlo ↔ vrh zida samo na točki penjanja.
     var castleWalkCanStep: ((MapLayer, Int, Int, Int, Int) -> Bool)?
+    /// A* polja se ponovno koriste. 240 vojnika inače alocira 200×200 nizove po putu.
+    private var searchG: [Double] = []
+    private var searchCame: [Int32] = []
+    private var searchClosed: [Bool] = []
+    private var searchTouched: [Int] = []
+    private var searchHeap = MinHeap()
 
     /// Točke od (iza) početka do cilja; zadnja je točno cilj. nil = cilj nije dostupan.
     func path(in logic: MapLogic, from start: PathPoint, to goal: PathPoint, useUnderground: Bool = true) -> [PathPoint]? {
@@ -140,23 +146,21 @@ final class PathFinder {
     private func aStar(_ logic: MapLogic, layer: MapLayer, from start: Int, to goal: Int, useUnderground: Bool) -> [Int]? {
         let rows = logic.layer(layer).rows, cols = logic.layer(layer).cols
         let count = rows * cols
-        var g = [Double](repeating: .infinity, count: count)
-        var came = [Int32](repeating: -1, count: count)
-        var closed = [Bool](repeating: false, count: count)
-        var heap = MinHeap()
+        resetSearch(count: count)
         let gr = goal / cols, gc = goal % cols
         func h(_ i: Int) -> Double {
             let dr = Double(abs(i / cols - gr)), dc = Double(abs(i % cols - gc))
             return (max(dr, dc) + (2.0.squareRoot() - 1) * min(dr, dc)) * minStepCost
         }
-        g[start] = 0
-        heap.push(start, h(start))
+        searchG[start] = 0
+        searchTouched.append(start)
+        searchHeap.push(start, h(start))
         let steps: [(Int, Int, Double)] = [(-1, 0, 1), (1, 0, 1), (0, -1, 1), (0, 1, 1),
                                            (-1, -1, 2.0.squareRoot()), (-1, 1, 2.0.squareRoot()), (1, -1, 2.0.squareRoot()), (1, 1, 2.0.squareRoot())]
-        while let current = heap.pop() {
+        while let current = searchHeap.pop() {
             if current == goal { break }
-            if closed[current] { continue }
-            closed[current] = true
+            if searchClosed[current] { continue }
+            searchClosed[current] = true
             let r = current / cols, c = current % cols
             for (dr, dc, length) in steps {
                 let nr = r + dr, nc = c + dc
@@ -168,22 +172,42 @@ final class PathFinder {
                 if dr != 0, dc != 0, let allow = castleWalkCanStep,
                    !allow(layer, r, c, r + dr, c) || !allow(layer, r, c, r, c + dc) { continue }
                 let n = nr * cols + nc
-                let tentative = g[current] + length * stepCost
-                if tentative < g[n] {
-                    g[n] = tentative
-                    came[n] = Int32(current)
-                    heap.push(n, tentative + h(n))
+                let tentative = searchG[current] + length * stepCost
+                if tentative < searchG[n] {
+                    if !searchG[n].isFinite {
+                        searchTouched.append(n)
+                    }
+                    searchG[n] = tentative
+                    searchCame[n] = Int32(current)
+                    searchHeap.push(n, tentative + h(n))
                 }
             }
         }
-        guard g[goal].isFinite else { return nil }
+        guard searchG[goal].isFinite else { return nil }
         var cells = [goal]
         var at = goal
-        while at != start, came[at] >= 0 {
-            at = Int(came[at])
+        while at != start, searchCame[at] >= 0 {
+            at = Int(searchCame[at])
             cells.append(at)
         }
         return cells.reversed()
+    }
+
+    private func resetSearch(count: Int) {
+        if searchG.count != count {
+            searchG = [Double](repeating: .infinity, count: count)
+            searchCame = [Int32](repeating: -1, count: count)
+            searchClosed = [Bool](repeating: false, count: count)
+            searchTouched.removeAll(keepingCapacity: true)
+        } else {
+            for i in searchTouched {
+                searchG[i] = .infinity
+                searchCame[i] = -1
+                searchClosed[i] = false
+            }
+            searchTouched.removeAll(keepingCapacity: true)
+        }
+        searchHeap.removeAll()
     }
 
     private func smooth(_ logic: MapLogic, layer: MapLayer, _ points: [PathPoint], from start: PathPoint, useUnderground: Bool) -> [PathPoint] {
@@ -226,6 +250,10 @@ final class PathFinder {
 
 private struct MinHeap {
     private var items: [(index: Int, priority: Double)] = []
+
+    mutating func removeAll() {
+        items.removeAll(keepingCapacity: true)
+    }
 
     mutating func push(_ index: Int, _ priority: Double) {
         items.append((index, priority))

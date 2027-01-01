@@ -272,23 +272,71 @@ private struct MarkedPeopleBar: View {
 
     private var randOn: Bool { gameState.playerKingWandersRandomly }
 
+    private var groups: [MarkedSelectionGroup] { gameState.markedSelectionGroups() }
+
     var body: some View {
         HStack(spacing: 16) {
-            HStack(spacing: 22) {
-                ForEach(people) { person in
-                    VStack(spacing: 4) {
-                        Image(systemName: "person.fill")
-                            .font(.system(size: 26))
-                            .foregroundStyle(color(hex: person.colorHex))
-                            .frame(width: 36, height: 36)
-                        Text(person.name)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.95))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                            .frame(maxWidth: 88)
+            ScrollView(.horizontal, showsIndicators: true) {
+                HStack(spacing: 16) {
+                    ForEach(groups) { group in
+                        Button {
+                            gameState.selectOnlyMarkedGroup(group)
+                        } label: {
+                            VStack(spacing: 4) {
+                                groupIcon(group)
+                                    .frame(width: 40, height: 40)
+                                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                    Text(group.name)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.95))
+                                        .multilineTextAlignment(.center)
+                                        .lineLimit(2)
+                                        .fixedSize(horizontal: true, vertical: true)
+                                    if group.count > 1 {
+                                        Text("+\(group.count)")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(.white.opacity(0.95))
+                                    }
+                                }
+                                if let health = healthPercent(of: group) {
+                                    soldierHealthBar(health)
+                                    Text("\(Int(health.rounded()))%")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.white.opacity(0.85))
+                                }
+                            }
+                            .padding(.horizontal, 4)
+                        }
+                        .buttonStyle(.plain)
+                        .help(group.count > 1
+                              ? "Označi samo \(group.name.lowercased()) iz ove grupe"
+                              : group.name)
                     }
                 }
+                .padding(.vertical, 4)
+            }
+            if gameState.selectionShowsBowRangeButton() {
+                Button {
+                    gameState.toggleArcherRangeCircles()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "circle.dashed")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Domet")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(gameState.showsArcherRangeCircles ? Color.black.opacity(0.85) : Color.white.opacity(0.9))
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(
+                        gameState.showsArcherRangeCircles ? Color.white.opacity(0.92) : Color.white.opacity(0.14),
+                        in: RoundedRectangle(cornerRadius: 8)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(gameState.showsArcherRangeCircles
+                      ? "Sakrij domet označenih strijelaca"
+                      : "Pokaži domet označenih strijelaca")
             }
             if showsKingRand {
                 Button {
@@ -326,6 +374,46 @@ private struct MarkedPeopleBar: View {
             .help("Poništi oznaku")
         }
         .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private func groupIcon(_ group: MarkedSelectionGroup) -> some View {
+        if group.isKing {
+            Image(systemName: "crown.fill")
+                .font(.system(size: 26))
+                .foregroundStyle(color(hex: group.colorHex))
+        } else if let type = group.soldierType {
+            SoldierIcon(type: type, size: 40, teamColor: color(hex: group.colorHex))
+        } else if let specialist = group.specialistType {
+            Image(systemName: specialist.systemImage)
+                .font(.system(size: 24))
+                .foregroundStyle(color(hex: group.colorHex))
+        } else {
+            Image(systemName: "person.fill")
+                .font(.system(size: 26))
+                .foregroundStyle(color(hex: group.colorHex))
+        }
+    }
+
+    private func healthPercent(of group: MarkedSelectionGroup) -> Double? {
+        if group.isKing, let id = group.memberIds.first, id.hasPrefix("king:") {
+            return gameState.seat(of: String(id.dropFirst(5)))?.kingHealthPercent
+        }
+        let values = group.memberIds.compactMap { gameState.people.person(id: $0)?.healthPercent }
+        guard !values.isEmpty else { return nil }
+        return values.reduce(0, +) / Double(values.count)
+    }
+
+    private func soldierHealthBar(_ percent: Double) -> some View {
+        let clamped = min(100, max(0, percent)) / 100
+        let fill: Color = clamped > 0.5
+            ? Color(red: 0.2, green: 0.75, blue: 0.3)
+            : (clamped > 0.25 ? Color(red: 0.9, green: 0.72, blue: 0.15) : Color(red: 0.85, green: 0.22, blue: 0.18))
+        return ZStack(alignment: .leading) {
+            Capsule().fill(Color.white.opacity(0.18))
+            Capsule().fill(fill).frame(width: 52 * clamped)
+        }
+        .frame(width: 52, height: 6)
     }
 
     private func color(hex: String) -> Color {
@@ -988,6 +1076,7 @@ struct ContentView: View {
         else if bottomBarCategoryOpen { base = 196 }
         else if stockGridOpen { base = marketResourceFocused ? 320 : marketGridFitHeight }
         else if !bottomBarShowsPeople, gameState.inspectedPlacementId != nil { base = 196 }
+        else if bottomBarShowsPeople { base = 122 }
         else { base = 104 }
         if stockGridOpen { return max(base, base * bottomBarArea) }
         return base * bottomBarArea

@@ -2,26 +2,28 @@
 //  MapEditorChoiceView.swift
 //  Feudalism
 //
-//  Map Editor ulaz: Generiraj (slideri) · Prazna mapa od nule · Učitaj.
+//  Mape: mreža pregleda odozgo; Nazad, Generiraj mapu, Uredi mapu i brojevi sudionika su u donjem baru.
 //
 
 import SwiftUI
+import CoreGraphics
 
 private let choiceTileHeight: CGFloat = 52
 private let choiceTransitionDuration: Double = 0.22
+private let mapPreviewSide: CGFloat = 118
+private let mapsGridMinCell: CGFloat = 148
 
 private enum MapEditorEntryMode {
-    case root
+    case list
     case generate
     case blank
-    case loadPicker(MapEditorSlot)
 }
 
 struct MapEditorChoiceView: View {
     @EnvironmentObject private var gameState: GameState
     @Binding var isPresented: Bool
 
-    @State private var mode: MapEditorEntryMode = .root
+    @State private var mode: MapEditorEntryMode = .list
     @State private var selectedPreset: MapSizePreset = .size200
     @State private var mapNameDraft: String = ""
     @State private var params: MapGenerationParams = {
@@ -31,23 +33,33 @@ struct MapEditorChoiceView: View {
     }()
     @State private var isWorking = false
     @State private var loadErrorMessage: String?
-    @State private var entryToDelete: MapCatalogEntry?
+    @State private var selectedPaths: Set<String> = []
+    @State private var infoEntry: MapCatalogEntry?
+    @State private var participantFilter = MapParticipantFilter.showAll
+    @State private var participantCounts: [String: Int] = [:]
+    @State private var catalogTick = 0
 
     var body: some View {
-        Group {
-            switch mode {
-            case .root:
-                rootContent
-            case .generate:
-                generateContent
-            case .blank:
-                blankContent
-            case .loadPicker(let slot):
-                mapPickerContent(slot: slot)
+        VStack(spacing: 12) {
+            Group {
+                switch mode {
+                case .list:
+                    mapsGridContent
+                case .generate:
+                    generateContent
+                case .blank:
+                    blankContent
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+            mapsBottomBar
         }
         .animation(.easeInOut(duration: choiceTransitionDuration), value: modeKey)
         .onAppear { MapStorage.createSizeFoldersIfNeeded() }
+        .task(id: catalogTick) {
+            await refreshParticipantCounts()
+        }
         .alert("Učitavanje mape", isPresented: Binding(
             get: { loadErrorMessage != nil },
             set: { if !$0 { loadErrorMessage = nil } }
@@ -56,20 +68,14 @@ struct MapEditorChoiceView: View {
         } message: {
             if let msg = loadErrorMessage { Text(msg) }
         }
-        .alert("Izbrisati mapu?", isPresented: Binding(
-            get: { entryToDelete != nil },
-            set: { if !$0 { entryToDelete = nil } }
+        .alert("Info", isPresented: Binding(
+            get: { infoEntry != nil },
+            set: { if !$0 { infoEntry = nil } }
         )) {
-            Button("Odustani", role: .cancel) { entryToDelete = nil }
-            Button("Izbriši", role: .destructive) {
-                if let entry = entryToDelete {
-                    _ = gameState.deleteEditorMap(entry: entry)
-                    entryToDelete = nil
-                }
-            }
+            Button("OK") { infoEntry = nil }
         } message: {
-            if let entry = entryToDelete {
-                Text("Mapa „\(entry.displayName)” (\(entry.side)×\(entry.side)) bit će trajno izbrisana.")
+            if let entry = infoEntry {
+                Text(mapInfoMessage(for: entry))
             }
         }
         .disabled(isWorking)
@@ -87,50 +93,271 @@ struct MapEditorChoiceView: View {
 
     private var modeKey: String {
         switch mode {
-        case .root: return "root"
+        case .list: return "list"
         case .generate: return "gen"
         case .blank: return "blank"
-        case .loadPicker(let s): return "load-\(s.rawValue)"
         }
     }
 
-    // MARK: - Root
+    // MARK: - Grid
 
-    private var rootContent: some View {
-        VStack(spacing: 20) {
-            header(title: "Uređivač mape", showBack: true) {
-                withAnimation(.easeInOut(duration: choiceTransitionDuration)) { isPresented = false }
+    private var mapsGridContent: some View {
+        let entries = MapCatalog.allEntries()
+        let sections = MapCatalog.participantSections(
+            from: entries,
+            counts: participantCounts,
+            filter: participantFilter
+        )
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Mape")
+                    .font(.custom("Georgia", size: 22))
+                    .fontWeight(.bold)
+                    .foregroundStyle(.white.opacity(0.98))
+                Spacer(minLength: 8)
+                Text(participantFilter.caption)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.yellow.opacity(0.92))
             }
 
-            Text("Generiraj teren sliderima, ili kreni od prazne mape i uredi ručno.")
-                .font(.system(size: 14))
-                .foregroundStyle(.white.opacity(0.75))
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(spacing: 12) {
-                choiceButton(title: "Generiraj mapu", subtitle: "Rijeke, jezera, močvare, plodno, ruda…", icon: "slider.horizontal.3") {
-                    mode = .generate
-                }
-                choiceButton(title: "Prazna mapa od nule", subtitle: "Samo tlo — sve uređuješ četkicama", icon: "square.dashed") {
-                    mode = .blank
-                }
-                choiceButton(title: "Učitaj mapu", subtitle: "Otvori spremljenu mapu u editoru", icon: "folder") {
-                    mode = .loadPicker(.solo)
+            if entries.isEmpty {
+                Text("Nema spremljenih mapa.")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer(minLength: 0)
+            } else if sections.isEmpty {
+                Text("Nema mapa za ovaj filter.")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer(minLength: 0)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        ForEach(sections) { section in
+                            mapGridSection(section, showHeader: true)
+                        }
+                    }
+                    .padding(.bottom, 8)
                 }
             }
-
-            Spacer(minLength: 0)
         }
-        .padding(28)
+        .padding(.horizontal, 22)
+        .padding(.top, 16)
+        .id(catalogTick)
+    }
+
+    private func mapGridSection(_ section: MapCatalogSection, showHeader: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if showHeader {
+                Text(section.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.78))
+            }
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: mapsGridMinCell), spacing: 12)],
+                spacing: 12
+            ) {
+                ForEach(section.entries) { entry in
+                    mapGridCell(entry)
+                }
+            }
+        }
+    }
+
+    private func mapGridCell(_ entry: MapCatalogEntry) -> some View {
+        let selected = selectedPaths.contains(entry.path)
+        return ZStack(alignment: .topTrailing) {
+            Button {
+                toggleMapSelection(entry)
+            } label: {
+                VStack(spacing: 8) {
+                    MapTopDownPreviewThumb(catalogPath: entry.path, side: mapPreviewSide)
+                    Text(entry.displayName)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.95))
+                        .lineLimit(1)
+                    Text("\(entry.side)×\(entry.side)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.7))
+                    Text(participantLabel(for: entry))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.yellow.opacity(0.8))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.plain)
+
+            Button { infoEntry = entry } label: {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .frame(width: 28, height: 28)
+                    .background(Color.black.opacity(0.35), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(6)
+            .help("Info")
+            .accessibilityLabel("Info")
+        }
+        .background(selected ? Color.yellow.opacity(0.28) : Color.white.opacity(0.14))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(selected ? Color.yellow.opacity(0.95) : Color.clear, lineWidth: 2.5)
+        )
+    }
+
+    // MARK: - Bottom bar
+
+    private var mapsBottomBar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                mapsDockButton(title: "Nazad", icon: "chevron.backward", on: false, expands: mode != .list) {
+                    mapsDockBack()
+                }
+                if mode == .list {
+                    mapsDockButton(title: "Generiraj mapu", icon: "slider.horizontal.3", on: false, expands: false) {
+                        mode = .generate
+                    }
+                    mapsDockButton(title: "Uredi mapu", icon: "pencil", on: selectedPaths.count == 1, expands: false) {
+                        openSelectedMapForEditing()
+                    }
+                    .opacity(selectedPaths.count == 1 ? 1 : 0.55)
+                    mapsDockButton(title: "Prazna mapa", icon: "square.dashed", on: false, expands: false) {
+                        mode = .blank
+                    }
+                    Spacer(minLength: 8)
+                    participantToggleRow
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+        }
+        .frame(maxWidth: 1080)
+        .background { BottomBarIslandChrome(corner: 26) }
+        .clipShape(RoundedRectangle(cornerRadius: 26))
+        .padding(.horizontal, 18)
+        .padding(.bottom, 12)
+    }
+
+    private var participantToggleRow: some View {
+        HStack(spacing: 6) {
+            ForEach(MapParticipantCount.allCounts, id: \.self) { n in
+                let on = participantFilter.isOn(n)
+                Button {
+                    participantFilter.toggle(n)
+                } label: {
+                    Text("\(n)")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(on ? .black : .white.opacity(0.38))
+                        .frame(width: 28, height: 28)
+                        .background(
+                            on ? Color.yellow.opacity(0.92) : Color.white.opacity(0.08),
+                            in: Circle()
+                        )
+                        .overlay(
+                            Circle().stroke(on ? Color.clear : Color.white.opacity(0.18), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(n == 1 ? "1 Solo" : "\(n) Sukob")
+            }
+        }
+    }
+
+    private func participantLabel(for entry: MapCatalogEntry) -> String {
+        let count = MapParticipantBrowse.count(for: entry, counts: participantCounts)
+        return count <= 1 ? "Solo" : "Sukob · \(count)"
+    }
+
+    private func mapKindLabel(for entry: MapCatalogEntry) -> String {
+        MapParticipantCount.groupTitle(for: MapParticipantBrowse.count(for: entry, counts: participantCounts))
+    }
+
+    private func mapInfoMessage(for entry: MapCatalogEntry) -> String {
+        let count = MapParticipantBrowse.count(for: entry, counts: participantCounts)
+        return """
+        Naziv: \(entry.displayName)
+        Veličina: \(entry.side)×\(entry.side)
+        Sudionici: \(count)
+        \(mapKindLabel(for: entry))
+        """
+    }
+
+    private func toggleMapSelection(_ entry: MapCatalogEntry) {
+        if selectedPaths.contains(entry.path) {
+            selectedPaths.remove(entry.path)
+        } else {
+            selectedPaths.insert(entry.path)
+        }
+    }
+
+    private func openSelectedMapForEditing() {
+        guard selectedPaths.count == 1, let path = selectedPaths.first else { return }
+        guard let entry = MapCatalog.allEntries().first(where: { $0.path == path }) else { return }
+        if gameState.loadEditorMap(entry: entry) {
+            gameState.openMapEditorAfterLoad()
+            isPresented = false
+        } else {
+            loadErrorMessage = "Učitavanje mape nije uspjelo."
+        }
+    }
+
+    private func refreshParticipantCounts() async {
+        let entries = MapCatalog.allEntries()
+        var next: [String: Int] = [:]
+        for entry in entries {
+            next[entry.path] = MapParticipantCount.fromCatalogSlot(entry.slot)
+        }
+        participantCounts = next
+        for entry in entries {
+            let lordCount = await MapParticipantCountLoader.shared.lordStartCount(catalogPath: entry.path)
+            next[entry.path] = MapParticipantCount.resolved(
+                lordStartCount: lordCount,
+                catalogSlot: entry.slot
+            )
+            participantCounts = next
+        }
+    }
+
+    private func mapsDockBack() {
+        if mode == .list {
+            withAnimation(.easeInOut(duration: choiceTransitionDuration)) { isPresented = false }
+        } else {
+            mode = .list
+        }
+    }
+
+    private func mapsDockButton(title: String, icon: String, on: Bool, expands: Bool = true, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(on ? .black : .white.opacity(0.95))
+            .frame(maxWidth: expands ? .infinity : nil, minHeight: 44)
+            .padding(.horizontal, expands ? 0 : 10)
+            .padding(.vertical, 4)
+            .background(
+                on ? Color.yellow.opacity(0.92) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 10)
+            )
+        }
+        .buttonStyle(.plain)
+        .help(title)
     }
 
     // MARK: - Generate
 
     private var generateContent: some View {
         VStack(spacing: 16) {
-            header(title: "Generiraj mapu", showBack: true) {
-                mode = .root
-            }
+            header(title: "Generiraj mapu")
 
             mapNameField
             sizePicker
@@ -225,9 +452,7 @@ struct MapEditorChoiceView: View {
 
     private var blankContent: some View {
         VStack(spacing: 20) {
-            header(title: "Prazna mapa", showBack: true) {
-                mode = .root
-            }
+            header(title: "Prazna mapa")
 
             Text("Sve ćelije su obično tlo. Rijeke, rude i ostalo postavljaš u editoru.")
                 .font(.system(size: 14))
@@ -257,69 +482,6 @@ struct MapEditorChoiceView: View {
             }
             .buttonStyle(.plain)
             .disabled(!canCreateMap || isWorking)
-
-            Spacer(minLength: 0)
-        }
-        .padding(28)
-    }
-
-    // MARK: - Load
-
-    private func mapPickerContent(slot: MapEditorSlot) -> some View {
-        let _ = slot
-        let entries = MapCatalog.allEntries()
-        return VStack(spacing: 16) {
-            header(title: "Učitaj mapu", showBack: true) {
-                mode = .root
-            }
-
-            if entries.isEmpty {
-                Text("Nema spremljenih mapa.")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            ScrollView {
-                VStack(spacing: 10) {
-                    ForEach(entries) { entry in
-                        HStack(spacing: 0) {
-                            Button {
-                                if gameState.loadEditorMap(entry: entry) {
-                                    gameState.openMapEditorAfterLoad()
-                                    isPresented = false
-                                } else {
-                                    loadErrorMessage = "Učitavanje mape nije uspjelo."
-                                }
-                            } label: {
-                                HStack {
-                                    Text(entry.displayName)
-                                        .font(.system(size: 15, weight: .medium))
-                                        .foregroundStyle(.white.opacity(0.95))
-                                    Spacer(minLength: 0)
-                                    Text("\(entry.side)×\(entry.side)")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(.white.opacity(0.7))
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .buttonStyle(.plain)
-
-                            Button { entryToDelete = entry } label: {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 16))
-                                    .foregroundStyle(.white.opacity(0.8))
-                                    .frame(width: 44, height: 44)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .background(Color.white.opacity(0.15))
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                }
-            }
 
             Spacer(minLength: 0)
         }
@@ -599,50 +761,12 @@ struct MapEditorChoiceView: View {
         }
     }
 
-    private func header(title: String, showBack: Bool, back: @escaping () -> Void) -> some View {
-        HStack {
-            if showBack {
-                Button(action: back) {
-                    Label("Nazad", systemImage: "chevron.backward")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.95))
-                }
-                .buttonStyle(.plain)
-            }
-            Spacer(minLength: 0)
-            Text(title)
-                .font(.custom("Georgia", size: 22))
-                .fontWeight(.bold)
-                .foregroundStyle(.white.opacity(0.98))
-            Spacer(minLength: 0)
-            Color.clear.frame(width: 72, height: 24)
-        }
-    }
-
-    private func choiceButton(title: String, subtitle: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: icon)
-                    .font(.system(size: 22))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .frame(width: 36)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.95))
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.55))
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.forward")
-                    .foregroundStyle(.white.opacity(0.4))
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
+    private func header(title: String) -> some View {
+        Text(title)
+            .font(.custom("Georgia", size: 22))
+            .fontWeight(.bold)
+            .foregroundStyle(.white.opacity(0.98))
+            .frame(maxWidth: .infinity)
     }
 
     private func startCreate(generation: MapGenerationParams?, namePrefix: String) {
@@ -655,7 +779,7 @@ struct MapEditorChoiceView: View {
         let fileName = MapStorage.fileName(forMapName: name, slotFallback: catalogSlot)
         if let fileURL = MapStorage.fileURL(side: selectedPreset.side, fileName: fileName),
            FileManager.default.fileExists(atPath: fileURL.path) {
-            loadErrorMessage = "Mapa „\(name)” već postoji. Odaberi drugi naziv ili je prvo obriši u popisu mapa."
+            loadErrorMessage = "Mapa „\(name)” već postoji. Odaberi drugi naziv ili je prvo obriši u mreži mapa."
             return
         }
         // Solo (1 start): uvijek solo slot; više startova → dual/trio…
@@ -677,6 +801,36 @@ struct MapEditorChoiceView: View {
             isWorking = false
             if success { isPresented = false }
             else { loadErrorMessage = "Kreiranje mape nije uspjelo." }
+        }
+    }
+}
+
+/// Sličica mape: učitava se izvan glavne niti, prikaz ostaje na njoj.
+private struct MapTopDownPreviewThumb: View {
+    let catalogPath: String
+    var side: CGFloat = mapPreviewSide
+    @State private var image: CGImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(decorative: image, scale: 1)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+        )
+        .task(id: catalogPath) {
+            image = await MapTopDownPreviewLoader.shared.image(catalogPath: catalogPath)
         }
     }
 }

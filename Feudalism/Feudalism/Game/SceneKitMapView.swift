@@ -835,6 +835,7 @@ private final class SceneKitMapNSView: NSView {
         guard let win = window else { return }
         let loc = convert(win.mouseLocationOutsideOfEventStream, from: nil)
         updateGroundMarkFar(at: loc)
+        updateAttackHover(at: loc)
         onMouseMove?(loc)
     }
     /// Desni klik (npr. otkaz place mode) – ne postavlja objekt.
@@ -895,6 +896,11 @@ private final class SceneKitMapNSView: NSView {
     var onUnitSelectionBoxPreview: ((NSRect) -> Void)?
     /// Puštanje nakon vučenja: jedinice čiji zaslonski otisak siječe pravokutnik.
     var onUnitSelectionBoxCommit: ((NSRect) -> Void)?
+    /// Klik na igračevu jedinicu: id vojnika / specijalista / kralja, inače nil.
+    var hitMarkableUnit: ((NSPoint) -> String?)?
+    /// Klik bez povlačenja na tu jedinicu.
+    var onSelectUnit: ((String) -> Void)?
+    private var pendingSelectUnitId: String?
     private var rightPanLocation: NSPoint = .zero
     private var rightPanMoved = false
     /// Podzemlje: lijevi klik ne označava i ne gradi, ravnina tla je na dubini podzemlja.
@@ -927,8 +933,14 @@ private final class SceneKitMapNSView: NSView {
     /// Prekid nacrta oznake (bez potvrde) – makni označene osobe.
     var onGroundMarkCancelled: () -> Void = {}
     var hasMarkedSoldiers: (() -> Bool)?
+    var hasMarkedBowSoldiers: (() -> Bool)?
     var onMoveOrder: ((Int, Int) -> Void)?
     private var pendingMoveOrder: (row: Int, col: Int)?
+    /// Neprijatelj ispod pokazivača za naredbu luka, samostrijela ili bačenog koplja.
+    var hitEnemyAttackTarget: ((NSPoint) -> String?)?
+    var onAttackOrder: ((String) -> Void)?
+    var onAttackHover: ((String?) -> Void)?
+    private var pendingAttackTargetId: String?
     var editingTransportId: String?
     var editingWarehouseRoute = false
     var onTransportCornerDrag: ((Int, Int, Int) -> Void)?
@@ -976,7 +988,20 @@ private final class SceneKitMapNSView: NSView {
             applySpaceHoldRotation(at: loc)
         }
         updateGroundMarkFar(at: loc)
+        updateAttackHover(at: loc)
         onMouseMove?(loc)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onAttackHover?(nil)
+    }
+
+    private func updateAttackHover(at loc: NSPoint) {
+        guard hasMarkedBowSoldiers?() == true else {
+            onAttackHover?(nil)
+            return
+        }
+        onAttackHover?(hitEnemyAttackTarget?(loc))
     }
 
     func setGroundMarkEnabled(_ enabled: Bool) {
@@ -1083,6 +1108,8 @@ private final class SceneKitMapNSView: NSView {
         pendingVertexDot = nil
         pendingCastleClick = false
         pendingMoveOrder = nil
+        pendingAttackTargetId = nil
+        pendingSelectUnitId = nil
         isPanning = false
         if markOrigin != nil || markFollowing {
             clearGroundMark(cancelSelection: false)
@@ -1125,6 +1152,7 @@ private final class SceneKitMapNSView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         let loc = convert(event.locationInWindow, from: nil)
+        updateAttackHover(at: loc)
         onMouseMove?(loc)
     }
 
@@ -1693,6 +1721,8 @@ private final class SceneKitMapNSView: NSView {
         pendingClickCell = nil
         pendingVertexDot = nil
         pendingCastleClick = false
+        pendingSelectUnitId = nil
+        pendingAttackTargetId = nil
         guard event.buttonNumber == 0 else { return }
         if handPanMode, cameraPanAllowed {
             isPanning = true
@@ -1747,6 +1777,17 @@ private final class SceneKitMapNSView: NSView {
                 dismissGroundMark()
             }
             onUndergroundEntrance?(cell.row, cell.col)
+            return
+        }
+        if canUnitBoxSelect, !markFollowing, wallLineStartCell == nil,
+           let unitId = hitMarkableUnit?(lastPanLocation) {
+            pendingSelectUnitId = unitId
+            return
+        }
+        if canUnitBoxSelect, !markFollowing, wallLineStartCell == nil,
+           hasMarkedBowSoldiers?() == true,
+           let targetId = hitEnemyAttackTarget?(lastPanLocation) {
+            pendingAttackTargetId = targetId
             return
         }
         if canGroundMark, !markFollowing, hasMarkedSoldiers?() == true, wallLineStartCell == nil,
@@ -1809,6 +1850,9 @@ private final class SceneKitMapNSView: NSView {
         pendingClickCell = nil
         pendingVertexDot = nil
         pendingCastleClick = false
+        pendingSelectUnitId = nil
+        pendingMoveOrder = nil
+        pendingAttackTargetId = nil
         clearWallLineDraft()
         if unitBoxActive {
             cancelUnitSelectionBox()
@@ -1863,7 +1907,7 @@ private final class SceneKitMapNSView: NSView {
                 return
             }
         }
-        if pendingMoveOrder != nil {
+        if pendingMoveOrder != nil || pendingSelectUnitId != nil || pendingAttackTargetId != nil {
             lastPanLocation = loc
             return
         }
@@ -1969,6 +2013,7 @@ private final class SceneKitMapNSView: NSView {
             pendingVertexDot = nil
             pendingCastleClick = false
             pendingMoveOrder = nil
+            pendingAttackTargetId = nil
             return
         }
         if event.buttonNumber == 0, markFollowing {
@@ -2003,6 +2048,27 @@ private final class SceneKitMapNSView: NSView {
             }
             // Jedan klik bez povlačenja – postojeći onClick / četkica.
         }
+        if event.buttonNumber == 0, let unitId = pendingSelectUnitId, !isPanning {
+            pendingSelectUnitId = nil
+            pendingMoveOrder = nil
+            pendingAttackTargetId = nil
+            onSelectUnit?(unitId)
+            pendingClickCell = nil
+            pendingVertexDot = nil
+            pendingCastleClick = false
+            return
+        }
+        pendingSelectUnitId = nil
+        if event.buttonNumber == 0, let targetId = pendingAttackTargetId, !isPanning {
+            pendingAttackTargetId = nil
+            pendingMoveOrder = nil
+            onAttackOrder?(targetId)
+            pendingClickCell = nil
+            pendingVertexDot = nil
+            pendingCastleClick = false
+            return
+        }
+        pendingAttackTargetId = nil
         if event.buttonNumber == 0, let order = pendingMoveOrder, !isPanning {
             pendingMoveOrder = nil
             onMoveOrder?(order.row, order.col)
@@ -2540,6 +2606,122 @@ private func refreshClimbAccessArrows(
         ])))
         node.addChildNode(arrow)
     }
+}
+
+/// Crveni znak napada iznad neprijatelja ispod pokazivača. Prati cilj dok se miče.
+private func refreshAttackMark(
+    _ node: SCNNode?,
+    targetId: String?,
+    gameState: GameState,
+    viewUnderground: Bool,
+    rows: Int,
+    cols: Int
+) {
+    guard let node else { return }
+    guard let targetId, gameState.selectionHasBowSoldiers(),
+          let pose = attackMarkPose(targetId: targetId, gameState: gameState, viewUnderground: viewUnderground) else {
+        node.childNodes.forEach { $0.removeFromParentNode() }
+        node.isHidden = true
+        return
+    }
+    let mark: SCNNode
+    if let existing = node.childNode(withName: "attackMarkBody", recursively: false) {
+        mark = existing
+    } else {
+        node.childNodes.forEach { $0.removeFromParentNode() }
+        mark = makeAttackMarkNode()
+        node.addChildNode(mark)
+    }
+    node.isHidden = false
+    let cell = MapScale.worldUnitsPerMapCell
+    let halfW = MapScale.worldWidth(cols: cols) / 2
+    let halfH = MapScale.worldHeight(rows: rows) / 2
+    let x = CGFloat(pose.col) * cell - halfW + cell / 2
+    let z = CGFloat(pose.row) * cell - halfH + cell / 2
+    node.position = SCNVector3(x, pose.y, z)
+}
+
+private func attackMarkPose(
+    targetId: String,
+    gameState: GameState,
+    viewUnderground: Bool
+) -> (row: Double, col: Double, y: CGFloat)? {
+    if targetId.hasPrefix("king:") {
+        guard !viewUnderground else { return nil }
+        let factionId = String(targetId.dropFirst(5))
+        guard let seat = gameState.seat(of: factionId), seat.kingAlive else { return nil }
+        let ground = gameState.gameMap.vertexHeightAt(
+            vertexRow: Int(seat.kingRow.rounded()),
+            vertexCol: Int(seat.kingCol.rounded())
+        )
+        return (seat.kingRow, seat.kingCol, ground)
+    }
+    guard let person = gameState.people.person(id: targetId),
+          person.healthPercent > 0,
+          person.isVisible,
+          (person.layer == .underground) == viewUnderground else { return nil }
+    let y: CGFloat
+    if person.layer == .underground {
+        y = -Underground.depthMeters
+    } else {
+        let ground = gameState.gameMap.vertexHeightAt(
+            vertexRow: Int(person.row.rounded()),
+            vertexCol: Int(person.col.rounded())
+        )
+        let elev = CastleWalk.walkElevation(
+            state: gameState,
+            row: Int(person.row.rounded()),
+            col: Int(person.col.rounded())
+        )
+        y = ground + elev
+    }
+    return (person.row, person.col, y)
+}
+
+private func makeAttackMarkNode() -> SCNNode {
+    let root = SCNNode()
+    root.name = "attackMarkBody"
+    root.categoryBitMask = 0
+    root.renderingOrder = 925
+
+    let ring = SCNTorus(ringRadius: 0.55, pipeRadius: 0.06)
+    let ringMat = SCNMaterial()
+    ringMat.diffuse.contents = NSColor(red: 0.92, green: 0.12, blue: 0.1, alpha: 1)
+    ringMat.emission.contents = NSColor(red: 0.85, green: 0.08, blue: 0.06, alpha: 1)
+    ringMat.lightingModel = .constant
+    ring.materials = [ringMat]
+    let ringNode = SCNNode(geometry: ring)
+    ringNode.position = SCNVector3(0, 0.08, 0)
+    ringNode.categoryBitMask = 0
+    ringNode.renderingOrder = 925
+    root.addChildNode(ringNode)
+
+    let bar = SCNBox(width: 0.12, height: 0.42, length: 0.12, chamferRadius: 0.02)
+    let barMat = SCNMaterial()
+    barMat.diffuse.contents = NSColor(red: 0.95, green: 0.16, blue: 0.12, alpha: 1)
+    barMat.emission.contents = NSColor(red: 0.8, green: 0.1, blue: 0.08, alpha: 1)
+    barMat.lightingModel = .constant
+    bar.materials = [barMat]
+    let stem = SCNNode(geometry: bar)
+    stem.position = SCNVector3(0, 2.05, 0)
+    stem.categoryBitMask = 0
+    stem.renderingOrder = 925
+    root.addChildNode(stem)
+
+    let head = SCNCone(topRadius: 0, bottomRadius: 0.2, height: 0.28)
+    head.materials = [barMat]
+    let headNode = SCNNode(geometry: head)
+    headNode.eulerAngles.x = .pi
+    headNode.position = SCNVector3(0, 1.72, 0)
+    headNode.categoryBitMask = 0
+    headNode.renderingOrder = 925
+    root.addChildNode(headNode)
+
+    root.runAction(SCNAction.repeatForever(SCNAction.sequence([
+        SCNAction.moveBy(x: 0, y: 0.12, z: 0, duration: 0.35),
+        SCNAction.moveBy(x: 0, y: -0.12, z: 0, duration: 0.35)
+    ])))
+    return root
 }
 
 /// Ciljna točka poteza: mala svijetla točka na polju.
@@ -3619,6 +3801,21 @@ struct SceneKitMapView: NSViewRepresentable {
         climbAccessArrowsNode.categoryBitMask = 0
         climbAccessArrowsNode.renderingOrder = 920
         scene.rootNode.addChildNode(climbAccessArrowsNode)
+        let combatShotsNode = SCNNode()
+        combatShotsNode.name = "combatShots"
+        combatShotsNode.categoryBitMask = 1
+        combatShotsNode.renderingOrder = 940
+        scene.rootNode.addChildNode(combatShotsNode)
+        let rangeCirclesNode = SCNNode()
+        rangeCirclesNode.name = "rangeCircles"
+        rangeCirclesNode.categoryBitMask = 1
+        rangeCirclesNode.renderingOrder = 935
+        scene.rootNode.addChildNode(rangeCirclesNode)
+        let attackMarkNode = SCNNode()
+        attackMarkNode.name = "attackMark"
+        attackMarkNode.categoryBitMask = 0
+        attackMarkNode.renderingOrder = 925
+        scene.rootNode.addChildNode(attackMarkNode)
         let undergroundNode = Underground.makeLayer(mapWidth: mapWidth, mapLength: mapHeight)
         scene.rootNode.addChildNode(undergroundNode)
         coord.undergroundNode = undergroundNode
@@ -3635,6 +3832,9 @@ struct SceneKitMapView: NSViewRepresentable {
         coord.groundMarkNode = groundMarkNode
         coord.moveOrderMarkerNode = moveOrderMarkerNode
         coord.climbAccessArrowsNode = climbAccessArrowsNode
+        coord.combatShotsNode = combatShotsNode
+        coord.rangeCirclesNode = rangeCirclesNode
+        coord.attackMarkNode = attackMarkNode
         coord.mapRows = rows
         coord.mapCols = cols
         setupPlacementTemplatesAndGhosts(coord: coord, scene: scene, loader: loader)
@@ -5709,6 +5909,97 @@ struct SceneKitMapView: NSViewRepresentable {
         return marked
     }
 
+    /// Neprijateljski vojnik ili kralj čiji zaslonski otisak siječe točku. Vlastiti i saveznici nisu cilj.
+    private func enemyAttackTarget(
+        at point: NSPoint,
+        scnView: SCNView,
+        container: NSView,
+        gameState: GameState
+    ) -> String? {
+        guard let player = gameState.playerSeat else { return nil }
+        let rows = gameState.gameMap.rows
+        let cols = gameState.gameMap.cols
+        let cell = MapScale.worldUnitsPerMapCell
+        let halfW = MapScale.worldWidth(cols: cols) / 2
+        let halfH = MapScale.worldHeight(rows: rows) / 2
+        let hitRect = NSRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)
+        let viewLayer: MapLayer = gameState.isUndergroundView ? .underground : .surface
+
+        func screenPoint(_ world: SCNVector3) -> NSPoint? {
+            let projected = scnView.projectPoint(world)
+            let z = CGFloat(projected.z)
+            guard z >= 0, z <= 1 else { return nil }
+            return container.convert(NSPoint(x: CGFloat(projected.x), y: CGFloat(projected.y)), from: scnView)
+        }
+
+        func footprintHits(row: Double, col: Double, y: CGFloat, height: CGFloat) -> Bool {
+            let x = CGFloat(col) * cell - halfW + cell / 2
+            let z = CGFloat(row) * cell - halfH + cell / 2
+            guard let feet = screenPoint(SCNVector3(x, y, z)),
+                  let head = screenPoint(SCNVector3(x, y + height, z)) else { return false }
+            let body = NSRect(
+                x: min(feet.x, head.x) - 8,
+                y: min(feet.y, head.y) - 4,
+                width: abs(head.x - feet.x) + 16,
+                height: abs(head.y - feet.y) + 8
+            )
+            return hitRect.intersects(body)
+        }
+
+        var best: (id: String, dist: CGFloat)?
+        func consider(id: String, row: Double, col: Double, y: CGFloat, height: CGFloat) {
+            guard footprintHits(row: row, col: col, y: y, height: height) else { return }
+            let x = CGFloat(col) * cell - halfW + cell / 2
+            let z = CGFloat(row) * cell - halfH + cell / 2
+            guard let feet = screenPoint(SCNVector3(x, y, z)) else { return }
+            let dist = hypot(feet.x - point.x, feet.y - point.y)
+            if let current = best, dist >= current.dist { return }
+            best = (id, dist)
+        }
+
+        for person in gameState.people.people where person.role == .soldier
+            && person.healthPercent > 0
+            && person.isVisible
+            && person.layer == viewLayer
+            && person.factionId != player.id
+            && gameState.relation(between: player.id, and: person.factionId) == .enemy {
+            let y: CGFloat
+            if person.layer == .underground {
+                y = -Underground.depthMeters
+            } else {
+                let ground = gameState.gameMap.vertexHeightAt(
+                    vertexRow: Int(person.row.rounded()),
+                    vertexCol: Int(person.col.rounded())
+                )
+                let elev = CastleWalk.walkElevation(
+                    state: gameState,
+                    row: Int(person.row.rounded()),
+                    col: Int(person.col.rounded())
+                )
+                y = ground + elev
+            }
+            consider(id: person.id, row: person.row, col: person.col, y: y, height: 1.7)
+        }
+        if !gameState.isUndergroundView {
+            for seat in gameState.realmSeats.seats where seat.kingAlive
+                && seat.id != player.id
+                && gameState.relation(between: player.id, and: seat.id) == .enemy {
+                let ground = gameState.gameMap.vertexHeightAt(
+                    vertexRow: Int(seat.kingRow.rounded()),
+                    vertexCol: Int(seat.kingCol.rounded())
+                )
+                consider(
+                    id: MarkedPerson.kingId(seat.id),
+                    row: seat.kingRow,
+                    col: seat.kingCol,
+                    y: ground,
+                    height: 1.8
+                )
+            }
+        }
+        return best?.id
+    }
+
     private func bindGroundMark(container: SceneKitMapNSView, coord: Coordinator) {
         container.onGroundMarkPreview = { [gameState] pair in
             // Zelena ploha samo dok se vuče / crtа oznaka.
@@ -5803,6 +6094,45 @@ struct SceneKitMapView: NSViewRepresentable {
                 $0.isKing || gameState.people.person(id: $0.id)?.canBeMarked == true
             }
         }
+        container.hasMarkedBowSoldiers = { [gameState] in
+            gameState.selectionHasRangedSoldiers()
+        }
+        container.hitEnemyAttackTarget = { [weak container, gameState] point in
+            guard let container, let scnView = container.scnView else { return nil }
+            return enemyAttackTarget(
+                at: point,
+                scnView: scnView,
+                container: container,
+                gameState: gameState
+            )
+        }
+        container.onAttackHover = { [gameState] id in
+            DispatchQueue.main.async {
+                gameState.hoverAttackTarget(id)
+            }
+        }
+        container.onAttackOrder = { [weak container, gameState] id in
+            DispatchQueue.main.async {
+                gameState.orderMarkedBowAttack(targetId: id)
+                container?.dismissGroundMark()
+            }
+        }
+        container.hitMarkableUnit = { [weak container, gameState] point in
+            guard let container, let scnView = container.scnView else { return nil }
+            let rect = NSRect(x: point.x - 1, y: point.y - 1, width: 2, height: 2)
+            let hits = markedPeople(
+                inScreenRect: rect,
+                scnView: scnView,
+                container: container,
+                gameState: gameState
+            )
+            return hits.first(where: { !$0.isKing })?.id ?? hits.first?.id
+        }
+        container.onSelectUnit = { [gameState] id in
+            DispatchQueue.main.async {
+                gameState.markClickedPerson(id: id)
+            }
+        }
         container.onMoveOrder = { [weak container, gameState] row, col in
             DispatchQueue.main.async {
                 gameState.sendMarkedSoldiers(row: row, col: col)
@@ -5865,6 +6195,10 @@ struct SceneKitMapView: NSViewRepresentable {
         var lastMoveOrderMarkerKey: String?
         var climbAccessArrowsNode: SCNNode?
         var lastClimbAccessArrowsKey: String?
+        var combatShotsNode: SCNNode?
+        var rangeCirclesNode: SCNNode?
+        var lastCombatShotEpoch: Int = -1
+        var attackMarkNode: SCNNode?
         var cachedClimbAccessPoints: [ClimbAccessPoint]?
         var lastClimbAccessCacheKey: String?
         var undergroundNode: SCNNode?
@@ -6060,6 +6394,49 @@ struct SceneKitMapView: NSViewRepresentable {
                     cols: mapCols,
                     gameMap: gs.gameMap,
                     lastKey: &lastClimbAccessArrowsKey
+                )
+            }
+            if let gs = gameState {
+                refreshAttackMark(
+                    attackMarkNode,
+                    targetId: gs.attackHoverTargetId,
+                    gameState: gs,
+                    viewUnderground: gs.isUndergroundView,
+                    rows: mapRows,
+                    cols: mapCols
+                )
+            }
+            if let gs = gameState, let combatShotsNode {
+                lastCombatShotEpoch = gs.combatShotEpoch
+                let rows = mapRows
+                let cols = mapCols
+                let drawShots = { [weak gs, weak combatShotsNode] in
+                    guard let gs, let combatShotsNode else { return }
+                    guard !gs.isMapEditorMode, !gs.isUndergroundView else { return }
+                    let shots = gs.takeUndrawnCombatShots()
+                    guard !shots.isEmpty else { return }
+                    launchBowShots(
+                        on: combatShotsNode,
+                        shots: shots,
+                        rows: rows,
+                        cols: cols,
+                        gameMap: gs.gameMap
+                    )
+                }
+                if Thread.isMainThread {
+                    drawShots()
+                } else {
+                    DispatchQueue.main.async(execute: drawShots)
+                }
+            }
+            if let gs = gameState {
+                refreshRangeCircles(
+                    on: rangeCirclesNode,
+                    circles: gs.selectedRangeCircles(),
+                    rows: mapRows,
+                    cols: mapCols,
+                    gameMap: gs.gameMap,
+                    viewUnderground: gs.isUndergroundView
                 )
             }
             if let gs = gameState, let transportNode {

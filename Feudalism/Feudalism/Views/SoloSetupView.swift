@@ -589,6 +589,7 @@ struct SoloSetupView: View {
         add("shield_resource", "shield.fill", initialShield, .shield)
         add("spear_resource", "line.diagonal", initialSpear, .spear)
         add("sword_resource", "line.diagonal", initialSword, .sword)
+        add("crosbow_resource", "scope", initialCrossbow, .crossbow)
         add("bow_and_sparrow_resouce", "arrow.up", initialBowAndSparrow, .bow)
         return drops
     }

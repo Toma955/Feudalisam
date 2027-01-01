@@ -142,10 +142,10 @@ struct MainMenuView: View {
             .animation(.easeInOut(duration: menuPostavkeTransitionDuration), value: islandPage)
             .padding(.horizontal, isHomeDock ? 24 : 48)
             .padding(.top, isHomeDock ? 88 : 48)
-            .padding(.bottom, islandPage == .history || islandPage == .training ? 100 : (showAbout || showPostavke || showSoloSetup ? 100 : (isHomeDock ? 36 : 48)))
+            .padding(.bottom, islandPage == .history || islandPage == .training ? 100 : (showAbout || showPostavke || showSoloSetup || showMapEditorChoice ? 100 : (isHomeDock ? 36 : 48)))
 
-            // About / Postavke / Solo: nema gornjeg islanda — botuni su u donjoj traci.
-            if !hideTitle, islandPage != .history, islandPage != .training, !showAbout, !showPostavke, !showSoloSetup {
+            // About / Postavke / Solo / Mape: nema gornjeg islanda — botuni su u donjoj traci.
+            if !hideTitle, islandPage != .history, islandPage != .training, !showAbout, !showPostavke, !showSoloSetup, !showMapEditorChoice {
                 if islandExpanded {
                     Color.clear
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -286,6 +286,7 @@ struct MainMenuView: View {
 
     private var homeDockPadding: EdgeInsets {
         if showSoloSetup { return EdgeInsets(top: 72, leading: 72, bottom: 0, trailing: 72) }
+        if showMapEditorChoice { return EdgeInsets(top: 22, leading: 22, bottom: 8, trailing: 22) }
         if islandPage == .history { return EdgeInsets(top: 22, leading: 22, bottom: 22, trailing: 22) }
         if isHomeDock { return EdgeInsets(top: 18, leading: 28, bottom: 18, trailing: 28) }
         return EdgeInsets(top: 48, leading: 48, bottom: 48, trailing: 48)
@@ -740,7 +741,7 @@ struct MainMenuView: View {
         if islandPage == .saves { return historyPanelWidth }
         if islandPage == .training || islandPage == .multiplayer || islandPage == .friends { return historyPanelWidth }
         if islandPage != .none { return 720 }
-        if showMapEditorChoice { return 1100 }
+        if showMapEditorChoice { return 1280 }
         if showCampaign { return 980 }
         return menuPanelMaxWidth
     }
@@ -751,7 +752,7 @@ struct MainMenuView: View {
         if showAILords { return 820 }
         if showCampaign { return historyPanelHeight }
         if showAbout { return 860 }
-        if showMapEditorChoice { return 780 }
+        if showMapEditorChoice { return 920 }
         if islandPage == .history { return 980 }
         if islandPage == .saves { return historyPanelHeight }
         if islandPage == .training || islandPage == .multiplayer || islandPage == .friends { return historyPanelHeight }

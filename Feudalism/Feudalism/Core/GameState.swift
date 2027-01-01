@@ -47,6 +47,21 @@ struct MarkedPerson: Identifiable, Equatable {
     }
 }
 
+/// Jedan unos u traci označenih: kralj sam, vojnici i specijalisti po vrsti.
+struct MarkedSelectionGroup: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let colorHex: String
+    let memberIds: [String]
+    let isKing: Bool
+    /// Vrsta vojnika za ovaj unos; kralj i specijalisti nemaju.
+    var soldierType: SoldierType? = nil
+    /// Vrsta specijalista za ovaj unos; kralj i vojnici nemaju.
+    var specialistType: SpecialistType? = nil
+
+    var count: Int { memberIds.count }
+}
+
 /// Ciljna točka poteza označenih jedinica.
 struct MoveOrderMarker: Equatable {
     var row: Int
@@ -237,6 +252,18 @@ final class GameState: ObservableObject {
     @Published var isMapEditorMode: Bool = false
     /// Solo graditelj: nema vojne/ekonomske pobjede. Građevine ostaju.
     @Published var isSandboxPlay: Bool = false
+    /// Brza partija: nakon sjedišta stavi vježbovnu vojsku na praznu zemlju.
+    var isQuickMatchPractice: Bool = false
+    /// Pogoci zadnjeg borbenog poteza. Luk, samostrijel i bačeno koplje lete; mač ne.
+    var lastCombatShots: [CombatShot] = []
+    /// Raste svaki borbeni potez, da scena zna da ima nove projektile.
+    var combatShotEpoch: Int = 0
+    /// Projektili koji još nisu nacrtani. Kasniji prazan potez ih ne briše.
+    var undrawnCombatShots: [CombatShot] = []
+    /// Šteta projektila čeka da strelica, samostrijel ili koplje stigne do cilja.
+    var pendingBowHits: [PendingBowHit] = []
+    /// Krugovi dometa oko označenih strijelaca. Gumb u traci oznake ih pali i gasi.
+    @Published var showsArcherRangeCircles: Bool = false
     /// Način iz kataloga (solo građenje / infinity / rat…), prepoznat s mape (broj dvoraca / startova).
     @Published var selectedGameModeKind: GameModeKind = .soloBuild
     /// Solo: nil = igraš ti; inače id AI lorda koji sam igra partiju.
@@ -327,9 +354,13 @@ final class GameState: ObservableObject {
     /// Učvršćeni kvadrat oznake. Nil dok Olovka ne potvrdi drugi klik.
     @Published var groundMark: GroundMark?
     /// Osobe unutar oznake. Prazno čim oznaka izgubi fokus.
-    @Published var markedPeople: [MarkedPerson] = []
+    @Published var markedPeople: [MarkedPerson] = [] {
+        didSet { hideArcherRangeCirclesIfNeeded() }
+    }
     /// Točka na karti – cilj poteza označenih (kralj / vojska / specijalisti).
     @Published var moveOrderMarker: MoveOrderMarker?
+    /// Neprijatelj ispod pokazivača dok su strijelci označeni. Crveni znak napada na mapi.
+    @Published var attackHoverTargetId: String?
     /// Kad smije sljedeći put razmisliti svaki AI lord (potez 1 = 1 s).
     var aiNextThinkTurn: [String: Int] = [:]
     /// Podzemni pogled: ista mapa, `Underground.depthMeters` ispod tla.
@@ -1297,6 +1328,9 @@ final class GameState: ObservableObject {
         guard !isGamePaused, !isMapEditorMode, isLevelReady, !isShowingMainMenu else { return }
         tickProduction()
         tickCombat()
+        if !showsGraphics || !people.isTimerRunning {
+            advancePendingBowHits(dt: 1.0 / max(0.25, matchTicksPerSecond))
+        }
         currentTurn += 1
         tickMatchLog()
         checkCampaignVictory()
@@ -1418,6 +1452,7 @@ final class GameState: ObservableObject {
         clearRealmSeats()
         isShowingMainMenu = true
         isSandboxPlay = false
+        isQuickMatchPractice = false
         isSoloTrainingActive = false
         soloTrainingPending = nil
         isSoloTrainingShowingCorrect = false
@@ -1837,6 +1872,7 @@ final class GameState: ObservableObject {
         sandboxPlay: Bool = false
     ) {
         isSandboxPlay = sandboxPlay
+        isQuickMatchPractice = false
         let store = AILordProfileStore.shared
         var newRealms: [Realm] = []
         if includeHuman {
@@ -2147,6 +2183,7 @@ final class GameState: ObservableObject {
     ) {
         guard realms.count >= 2 else { return }
         isSandboxPlay = false
+        isQuickMatchPractice = false
         selectedGameModeKind = .war
         campaign = .standard
         campaignResult = nil
@@ -2172,6 +2209,62 @@ final class GameState: ObservableObject {
         hop = 0
     }
 
+    /// Brza partija: jedan human, jedan AI, prazna zemlja i vojska za vježbu kretanja i borbe.
+    func startQuickConflict(
+        humanName: String,
+        humanColorHex: String = "2E86AB",
+        aiProfile: AILordProfile?,
+        language: AppLanguage? = nil,
+        presentation: MatchPresentation = .graphics
+    ) {
+        let map = QuickMatch.makeEmptyEarthMap()
+        let lang = language ?? appLanguage
+        let aiName: String
+        let aiColor: String
+        if let aiProfile {
+            aiName = aiProfile.localizedName(language: lang)
+            aiColor = aiProfile.displayColorHex
+        } else {
+            aiName = "AI"
+            aiColor = "E74C3C"
+        }
+        let realms = [
+            Realm(
+                name: humanName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Igrač" : humanName,
+                colorHex: humanColorHex,
+                groupId: "000",
+                lordType: .human
+            ),
+            Realm(
+                name: aiName,
+                colorHex: aiColor,
+                groupId: "001",
+                lordType: .computer,
+                aiProfileId: aiProfile?.id
+            )
+        ]
+        let pack = StartingResources.soloBasic
+        startConflictWithPreparedMap(
+            map: map,
+            loadedFromFile: true,
+            realms: realms,
+            initialGold: pack.gold,
+            initialWood: pack.wood,
+            initialIron: pack.iron,
+            initialStone: pack.stone,
+            initialFood: pack.food,
+            initialHop: pack.hop,
+            initialHay: pack.hay
+        )
+        isQuickMatchPractice = true
+        if presentation != .graphics {
+            matchPresentation = presentation
+            isLevelReady = true
+            isShowingMainMenu = false
+            spawnRealmSeatsIfNeeded(animated: false)
+        }
+    }
+
     /// Solo graditelj: kreni s već pripremljenom mapom (učitanom u izborniku).
     func startSandboxWithPreparedMap(
         map: GameMap,
@@ -2186,6 +2279,7 @@ final class GameState: ObservableObject {
         initialHay: Int = 0
     ) {
         isSandboxPlay = true
+        isQuickMatchPractice = false
         matchPresentation = .graphics
         setRealms(makeSandboxRealms())
         // Kopija — inače SoloSetup.preparedMap i gameMap dijele istu instancu i igra/restart briše katalog.
@@ -2325,6 +2419,7 @@ final class GameState: ObservableObject {
         case .spear: return "spear_resource"
         case .sword: return "sword_resource"
         case .bow: return "bow_and_sparrow_resouce"
+        case .crossbow: return "crosbow_resource"
         case .gold: return "gold"
         default: return good.rawValue
         }

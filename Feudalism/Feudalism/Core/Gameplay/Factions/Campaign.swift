@@ -145,28 +145,77 @@ extension GameState {
     // MARK: - Pobjeda
 
     func checkCampaignVictory() {
-        guard !isSandboxPlay else { return }
+        guard !isSandboxPlay, !isMapEditorMode else { return }
         guard campaignResult == nil, !realmSeats.seats.isEmpty else { return }
         let player = playerSeat
-        if let player, !player.kingAlive {
-            finishCampaign(CampaignResult(winners: [], reason: .kingDied, playerWon: false))
-            return
-        }
-        let alive = realmSeats.seats.filter(\.kingAlive)
         switch campaign.type {
         case .military:
-            let winners = alive.filter { seat in
-                hadEnemiesAtStart[seat.id] == true && enemies(of: seat.id).allSatisfy { !$0.kingAlive }
-            }
-            guard !winners.isEmpty else { return }
-            let ids = winners.map(\.id)
-            finishCampaign(CampaignResult(winners: ids, reason: .enemiesDead, playerWon: player.map { ids.contains($0.id) } ?? false))
+            checkMilitaryLastSideVictory(player: player)
         case .economic:
+            if let player, !player.kingAlive {
+                finishCampaign(CampaignResult(winners: [], reason: .kingDied, playerWon: false))
+                return
+            }
+            let alive = realmSeats.seats.filter(\.kingAlive)
             let target = max(1, campaign.economicTarget)
             guard let first = alive.first(where: { treasuryPaid(by: $0.id) >= target }) else { return }
             let ids = [first.id]
             finishCampaign(CampaignResult(winners: ids, reason: .treasuryPaid, playerWon: player.map { ids.contains($0.id) } ?? false))
         }
+    }
+
+    /// Partija staje kad ostane jedan živi kralj ili jedna saveznička grupa.
+    /// Igrač pobjeđuje ako je njegov kralj ili njegova grupa ta zadnja strana.
+    /// Ako je igračev kralj mrtav, a druga strana još stoji, to je poraz.
+    private func checkMilitaryLastSideVictory(player: RealmSeat?) {
+        let sides = remainingLivingSides()
+        if sides.count == 1 {
+            let winners = sides[0]
+            let playerWon = playerBelongs(to: winners, player: player)
+            let reason: CampaignResult.Reason = (player?.kingAlive == false && !playerWon) ? .kingDied : .enemiesDead
+            finishCampaign(CampaignResult(winners: winners, reason: reason, playerWon: playerWon))
+            return
+        }
+        if let player, !player.kingAlive, sides.count > 1 {
+            finishCampaign(CampaignResult(winners: [], reason: .kingDied, playerWon: false))
+        }
+    }
+
+    /// Živi kraljevi spojeni savezom. Jedan kralj je jedna strana.
+    func remainingLivingSides() -> [[String]] {
+        let alive = realmSeats.seats.filter(\.kingAlive)
+        guard !alive.isEmpty else { return [] }
+        var parent: [String: String] = Dictionary(uniqueKeysWithValues: alive.map { ($0.id, $0.id) })
+        func find(_ id: String) -> String {
+            var current = id
+            while let next = parent[current], next != current {
+                current = next
+            }
+            return current
+        }
+        func union(_ a: String, _ b: String) {
+            let rootA = find(a)
+            let rootB = find(b)
+            if rootA != rootB { parent[rootB] = rootA }
+        }
+        for i in alive.indices {
+            for j in (i + 1)..<alive.count {
+                if relation(between: alive[i].id, and: alive[j].id) == .ally {
+                    union(alive[i].id, alive[j].id)
+                }
+            }
+        }
+        var groups: [String: [String]] = [:]
+        for seat in alive {
+            groups[find(seat.id), default: []].append(seat.id)
+        }
+        return groups.values.map { $0.sorted() }
+    }
+
+    private func playerBelongs(to side: [String], player: RealmSeat?) -> Bool {
+        guard let player else { return false }
+        if side.contains(player.id) { return true }
+        return side.contains { relation(between: player.id, and: $0) == .ally }
     }
 
     private func finishCampaign(_ result: CampaignResult) {

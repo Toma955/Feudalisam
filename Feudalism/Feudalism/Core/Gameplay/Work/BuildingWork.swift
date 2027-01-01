@@ -273,7 +273,7 @@ enum StorageKind: String, CaseIterable, Codable {
 
     var goods: Set<Good> {
         switch self {
-        case .armory: return [.sword, .shield, .bow, .spear, .leather]
+        case .armory: return [.sword, .shield, .bow, .spear, .crossbow, .leather]
         /// Hrana za jelo — kruh, meso, voće, povrće, jaja… (ne hmelj / brašno / kukuruz).
         case .pantry: return [
             .bread, .apple, .banana, .eggs, .honey, .vegetables, .grapes,

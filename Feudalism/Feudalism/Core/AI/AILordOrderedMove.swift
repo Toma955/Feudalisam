@@ -63,6 +63,10 @@ struct AILordOrderedMove: Codable, Equatable {
         AILordOrderedMove(actionId: "action:send_army", row: row, col: col)
     }
 
+    static func train(_ targetId: String) -> AILordOrderedMove {
+        AILordOrderedMove(actionId: "action:train:\(targetId)")
+    }
+
     static func buy(_ goodId: String) -> AILordOrderedMove {
         AILordOrderedMove(actionId: "action:buy:\(goodId)")
     }

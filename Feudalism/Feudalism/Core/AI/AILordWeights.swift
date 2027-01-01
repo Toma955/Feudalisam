@@ -111,6 +111,72 @@ struct AILordWeights: Codable, Equatable {
     func fits(_ vocabulary: AILordVocabulary) -> Bool {
         vocabularySize == vocabulary.tokens.count && actionCount == vocabulary.actions.count
             && block("traits")?.cols == Self.traitNames.count
+            && block("embedding")?.rows == vocabulary.tokens.count
+            && block("policy")?.cols == vocabulary.actions.count
+            && block("policy.bias")?.cols == vocabulary.actions.count
+    }
+
+    /// Proširi manju spremljenu matricu na novi rječnik. Stare težine ostaju; novi redci/stupci dobiju brojeve.
+    func expanded(to vocabulary: AILordVocabulary, zeroFill: Bool) -> AILordWeights? {
+        let newV = vocabulary.tokens.count
+        let newA = vocabulary.actions.count
+        guard newV >= vocabularySize, newA >= actionCount else { return nil }
+        guard newV > vocabularySize || newA > actionCount else { return nil }
+        guard let embedding = block("embedding"), embedding.rows == vocabularySize, embedding.cols == Self.embeddingDim else { return nil }
+        guard let policy = block("policy"), policy.cols == actionCount, policy.rows == Self.hiddenSize else { return nil }
+        guard let policyBias = block("policy.bias"), policyBias.cols == actionCount else { return nil }
+        guard block("traits")?.cols == Self.traitNames.count else { return nil }
+
+        var rng = SplitMix64(seed: seed &+ UInt64(newV) &+ UInt64(newA) &* 17)
+        func fill(_ rows: Int, _ cols: Int) -> Float {
+            if zeroFill { return 0 }
+            let limit = Float((6.0 / Double(max(1, rows + cols))).squareRoot())
+            return rng.uniform(-limit, limit)
+        }
+
+        func growRows(_ block: AILordParameterBlock, newRows: Int) -> AILordParameterBlock {
+            guard newRows > block.rows else { return block }
+            var values = block.values
+            for _ in block.rows..<newRows {
+                for _ in 0..<block.cols {
+                    values.append(fill(newRows, block.cols))
+                }
+            }
+            return AILordParameterBlock(name: block.name, rows: newRows, cols: block.cols, shared: block.shared, values: values)
+        }
+
+        func growCols(_ block: AILordParameterBlock, newCols: Int) -> AILordParameterBlock {
+            guard newCols > block.cols else { return block }
+            var values = [Float](repeating: 0, count: block.rows * newCols)
+            for row in 0..<block.rows {
+                for col in 0..<block.cols {
+                    values[row * newCols + col] = block.values[row * block.cols + col]
+                }
+                for col in block.cols..<newCols {
+                    values[row * newCols + col] = fill(block.rows, newCols)
+                }
+            }
+            return AILordParameterBlock(name: block.name, rows: block.rows, cols: newCols, shared: block.shared, values: values)
+        }
+
+        var next = blocks
+        if let i = next.firstIndex(where: { $0.name == "embedding" }) {
+            next[i] = growRows(next[i], newRows: newV)
+        }
+        if let i = next.firstIndex(where: { $0.name == "policy" }) {
+            next[i] = growCols(next[i], newCols: newA)
+        }
+        if let i = next.firstIndex(where: { $0.name == "policy.bias" }) {
+            next[i] = growCols(next[i], newCols: newA)
+        }
+        let expanded = AILordWeights(
+            levelId: levelId,
+            seed: seed,
+            vocabularySize: newV,
+            actionCount: newA,
+            blocks: next
+        )
+        return expanded.fits(vocabulary) ? expanded : nil
     }
 
     static func random(levelId: String, vocabulary: AILordVocabulary) -> AILordWeights {
@@ -212,10 +278,17 @@ enum AILordWeightsStore {
         try? data.write(to: url, options: .atomic)
     }
 
-    /// Učitaj level; ako ga nema ili rječnik više ne odgovara, složi nove brojeve.
+    /// Učitaj level; ako ga nema, složi nove brojeve.
+    /// Ako je spremljena matrica manja od rječnika, proširi je da nove akcije dobiju težine.
     /// `emptyIfMissing` = Akademija (prazna matrica); inače slučajni početak.
     static func loadOrCreate(levelId: String, vocabulary: AILordVocabulary, emptyIfMissing: Bool = false) -> AILordWeights {
-        if let saved = load(levelId: levelId), saved.fits(vocabulary) { return saved }
+        if let saved = load(levelId: levelId) {
+            if saved.fits(vocabulary) { return saved }
+            if let expanded = saved.expanded(to: vocabulary, zeroFill: emptyIfMissing) {
+                save(expanded)
+                return expanded
+            }
+        }
         let fresh = emptyIfMissing
             ? AILordWeights.empty(levelId: levelId, vocabulary: vocabulary)
             : AILordWeights.random(levelId: levelId, vocabulary: vocabulary)

@@ -104,13 +104,28 @@ struct ConflictSetupView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(LocalizedStrings.string(for: "menu_campaign", language: gameState.appLanguage))
-                .font(.custom("Georgia", size: 22))
-                .foregroundStyle(.white.opacity(0.98))
-            Text(LocalizedStrings.string(for: "conflict_setup_hint", language: gameState.appLanguage))
-                .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.65))
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(LocalizedStrings.string(for: "menu_campaign", language: gameState.appLanguage))
+                    .font(.custom("Georgia", size: 22))
+                    .foregroundStyle(.white.opacity(0.98))
+                Text(LocalizedStrings.string(for: "conflict_setup_hint", language: gameState.appLanguage))
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+            Spacer(minLength: 8)
+            Button {
+                startQuickMatch()
+            } label: {
+                Text(LocalizedStrings.string(for: "conflict_quick_match", language: gameState.appLanguage))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.yellow.opacity(0.95), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(LocalizedStrings.string(for: "conflict_quick_match_help", language: gameState.appLanguage))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -472,6 +487,18 @@ struct ConflictSetupView: View {
             guard loadToken == token else { return }
             loadProgress = min(0.99, max(loadProgress, value))
         }
+    }
+
+    private func startQuickMatch() {
+        let playerName = gameState.playerProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let profile = AILordProfileStore.shared.realmLordProfiles.first
+        AudioManager.shared.stopIntroSoundtrack()
+        gameState.startQuickConflict(
+            humanName: playerName,
+            aiProfile: profile,
+            language: gameState.appLanguage
+        )
+        isPresented = false
     }
 
     private func startSelected() {

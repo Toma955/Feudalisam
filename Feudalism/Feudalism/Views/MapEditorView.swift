@@ -230,7 +230,7 @@ struct MapEditorView: View {
                 if isRiverPathDraftActive { gameState.finishRiverPathDraft() }
             }
         }
-        .alert("Uređivač mape", isPresented: $showSaveLoadAlert) {
+        .alert("Mape", isPresented: $showSaveLoadAlert) {
             Button("OK") { showSaveLoadAlert = false }
         } message: {
             if let msg = saveLoadMessage { Text(msg) }

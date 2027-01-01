@@ -108,7 +108,7 @@ struct Person: Codable, Identifiable, Equatable {
     var healthPercent: Double = 100
     /// Mjesto u krugu oko vatre (seljak) ili u postroju (vojnik).
     var slot: Int = 0
-    /// Glavno oružje vojnika (mač, koplje, luk).
+    /// Glavno oružje vojnika (mač, koplje, luk, samostrijel).
     var weapon: Good?
     /// Vrsta vojnika (strijelac, kopljanik…); stari zapisi je nemaju pa se izvodi iz oružja.
     var soldierType: SoldierType?
@@ -121,6 +121,8 @@ struct Person: Codable, Identifiable, Equatable {
     var pathVersion: Int?
     /// Do cilja trenutno nema puta – osoba stoji dok se mapa ne promijeni.
     var pathBlocked: Bool?
+    /// Naredba daljinskog napada: id neprijateljskog vojnika ili `king:<frakcija>`. Nil kad nema naredbe.
+    var attackTargetId: String?
 
     var resolvedSoldierType: SoldierType? {
         role == .soldier ? soldierType ?? SoldierType.legacy(weapon: weapon) : nil
@@ -153,7 +155,7 @@ struct Person: Codable, Identifiable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id, factionId, colorHex, role, activity, row, col, targetRow, targetCol
         case layer, targetLayer, facing, walkPhase, healthPercent, slot, weapon, soldierType, specialistType
-        case waypoints, pathTarget, pathVersion, pathBlocked
+        case waypoints, pathTarget, pathVersion, pathBlocked, attackTargetId
     }
 
     init(id: String, factionId: String, colorHex: String, role: PersonRole, activity: PersonActivity,
@@ -161,6 +163,7 @@ struct Person: Codable, Identifiable, Equatable {
          healthPercent: Double = 100, slot: Int = 0, weapon: Good? = nil, soldierType: SoldierType? = nil,
          specialistType: SpecialistType? = nil,
          waypoints: [PathPoint]? = nil, pathTarget: PathPoint? = nil, pathVersion: Int? = nil, pathBlocked: Bool? = nil,
+         attackTargetId: String? = nil,
          layer: MapLayer = .surface, targetLayer: MapLayer = .surface) {
         self.id = id
         self.factionId = factionId
@@ -184,6 +187,7 @@ struct Person: Codable, Identifiable, Equatable {
         self.pathTarget = pathTarget
         self.pathVersion = pathVersion
         self.pathBlocked = pathBlocked
+        self.attackTargetId = attackTargetId
     }
 
     init(from decoder: Decoder) throws {
@@ -210,6 +214,7 @@ struct Person: Codable, Identifiable, Equatable {
         pathTarget = try c.decodeIfPresent(PathPoint.self, forKey: .pathTarget)
         pathVersion = try c.decodeIfPresent(Int.self, forKey: .pathVersion)
         pathBlocked = try c.decodeIfPresent(Bool.self, forKey: .pathBlocked)
+        attackTargetId = try c.decodeIfPresent(String.self, forKey: .attackTargetId)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -236,6 +241,7 @@ struct Person: Codable, Identifiable, Equatable {
         try c.encodeIfPresent(pathTarget, forKey: .pathTarget)
         try c.encodeIfPresent(pathVersion, forKey: .pathVersion)
         try c.encodeIfPresent(pathBlocked, forKey: .pathBlocked)
+        try c.encodeIfPresent(attackTargetId, forKey: .attackTargetId)
     }
 }
 
@@ -255,4 +261,6 @@ struct PersonRenderSnapshot: Equatable {
     var marked: Bool = false
     /// Visina iznad tla (vrh zida / stepenice / kula).
     var walkElevation: Double = 0
+    /// Zdravlje 0…100 za krug ispod vojnika.
+    var healthPercent: Double = 100
 }

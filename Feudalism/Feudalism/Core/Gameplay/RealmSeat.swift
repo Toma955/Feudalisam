@@ -150,6 +150,13 @@ final class RealmSeatRuntime {
         return _seats
     }
 
+    /// Dvorac na površini. Bez kopije niza — A* pita ovo na svakoj ćeliji.
+    func surfaceCastleContains(row: Int, col: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _seats.contains { $0.castleContains(row: row, col: col) }
+    }
+
     private func replaceSeats(_ next: [RealmSeat]) {
         lock.lock()
         _seats = next
@@ -289,6 +296,20 @@ final class RealmSeatRuntime {
 
     func restoreSeats(_ list: [RealmSeat]) {
         replaceSeats(list)
+        publish()
+    }
+
+    /// Stavi živog kralja na ćeliju i zaustavi nasumični hod. Za vježbu uz vojsku.
+    func placeKing(factionId: String, row: Double, col: Double, wander: Bool) {
+        let ok = mutateSeat(where: { $0.id == factionId && $0.kingAlive }) { seat in
+            seat.kingRow = row
+            seat.kingCol = col
+            seat.destinationRow = Int(row.rounded())
+            seat.destinationCol = Int(col.rounded())
+            seat.pauseRemaining = 0
+            seat.wandersRandomly = wander
+        }
+        guard ok else { return }
         publish()
     }
 
@@ -559,9 +580,56 @@ extension GameState {
             )
         }
         spawnStartingPeople()
+        if isQuickMatchPractice {
+            placeQuickMatchPracticeArmies()
+        }
         if !isGamePaused, isLevelReady, !isShowingMainMenu {
             beginMatchClock()
         }
+    }
+
+    /// Velika mješovita vojska i kralj uz nju, razmaknuti da igrač vježba slanje i borbu.
+    func placeQuickMatchPracticeArmies() {
+        let seats = realmSeats.seats
+        guard seats.count >= 2 else { return }
+        let midRow = Double(gameMap.rows) / 2
+        let midCol = Double(gameMap.cols) / 2
+        let army = QuickMatch.practiceArmy
+        let columns = max(1, QuickMatch.formationColumns)
+        let maxRow = Double(max(0, gameMap.rows - 1))
+        let maxCol = Double(max(0, gameMap.cols - 1))
+        for seat in seats {
+            let towardRow = seat.castleRow < midRow ? 1.0 : -1.0
+            let towardCol = seat.castleCol < midCol ? 1.0 : -1.0
+            let originRow = seat.castleRow + towardRow * 12
+            let originCol = seat.castleCol + towardCol * 12
+            for (i, type) in army.enumerated() {
+                let row = min(max(0, originRow + towardRow * Double(i / columns)), maxRow)
+                let col = min(max(0, originCol + towardCol * Double(i % columns)), maxCol)
+                people.add(Person(
+                    id: "quick-\(seat.id)-\(i)",
+                    factionId: seat.id,
+                    colorHex: seat.colorHex,
+                    role: .soldier,
+                    activity: .soldierIdle,
+                    row: row,
+                    col: col,
+                    targetRow: row,
+                    targetCol: col,
+                    healthPercent: 100,
+                    weapon: type.mainWeapon,
+                    soldierType: type
+                ))
+            }
+            // Kralj stoji uz postroj, iza vojnika prema dvorcu, da se vidi i može napasti.
+            realmSeats.placeKing(
+                factionId: seat.id,
+                row: min(max(0, originRow - towardRow * 2), maxRow),
+                col: min(max(0, originCol), maxCol),
+                wander: false
+            )
+        }
+        refreshPeopleCount()
     }
 
     func clearRealmSeats() {
@@ -573,6 +641,12 @@ extension GameState {
         enclosure.reset()
         campaignResult = nil
         factionDefeatNotice = nil
+        lastCombatShots = []
+        combatShotEpoch = 0
+        undrawnCombatShots = []
+        pendingBowHits = []
+        showsArcherRangeCircles = false
+        attackHoverTargetId = nil
         peopleCount = 0
         aiNextThinkTurn = [:]
         AudioManager.shared.stopFireLoop()
@@ -614,14 +688,28 @@ extension GameState {
     }
 
     /// Kralj je mrtav: njegova grupa (ili sam realm) ispada iz igre.
+    /// Preostali ljudi tog kraljevstva nestaju i više se ne bore.
     func killKing(factionId: String) {
         guard let seat = realmSeats.killKing(factionId: factionId) else { return }
+        dismissKingdomPeople(factionId: seat.id)
         for realmId in seat.realmIds {
             defeatRealm(id: realmId)
         }
         let dead = LocalizedStrings.string(for: "faction_king_dead", language: appLanguage)
         factionDefeatNotice = "\(seat.displayName). \(dead)"
         refreshPeopleCount()
+        objectWillChange.send()
+    }
+
+    /// Vojnici, seljaci i ostali ljudi palog kraljevstva izlaze s mape i iz oznake.
+    func dismissKingdomPeople(factionId: String) {
+        let gone = Set(people.people.filter { $0.factionId == factionId }.map(\.id))
+        people.remove { $0.factionId == factionId }
+        markedPeople.removeAll { mark in
+            if mark.isKing { return mark.kingFactionId == factionId }
+            return gone.contains(mark.id)
+        }
+        aiMarkedByFaction[factionId] = nil
     }
 
     /// Seljaci, radnici i vojnici. Kralj se ne broji. Na početku je 0.

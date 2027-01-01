@@ -185,9 +185,13 @@ extension GameState {
     /// Poveži hod i volove s mapom. Mora se zvati i nakon učitavanja partije.
     func bindMatchRuntimes() {
         people.onArrive = { [weak self] person in self?.personArrived(person) }
+        people.onAdvance = { [weak self] dt in
+            self?.advanceArcherAttackOrders()
+            self?.advancePendingBowHits(dt: dt)
+        }
         pathFinder.extraBlocks = { [weak self] layer, row, col in
             guard layer == .surface else { return false }
-            return self?.realmSeats.seats.contains { $0.castleContains(row: row, col: col) } ?? false
+            return self?.realmSeats.surfaceCastleContains(row: row, col: col) ?? false
         }
         people.findPath = { [weak self] person, from, to in
             guard let self else { return [to] }
@@ -198,23 +202,54 @@ extension GameState {
                 return routed
             }
             let role = person.role
-            self.pathFinder.castleWalkCost = { [weak self] layer, row, col in
-                guard let self else { return .default }
-                return CastleWalk.pathCost(state: self, role: role, layer: layer, row: row, col: col)
+            // Jednom po putu: logika, dvorci i stanja zgrada. A* ih pita na svakoj ćeliji.
+            let logic = self.mapLogic
+            let seats = self.realmSeats.seats
+            let buildings = self.buildingStates
+            let map = self.gameMap
+            let needsCastleWalk = logic.surface.placements.contains {
+                !$0.isDestroyed && CastleWalk.isCastleWalkCell(objectId: $0.objectId)
             }
-            self.pathFinder.castleWalkCanStep = { [weak self] layer, fr, fc, tr, tc in
-                guard let self else { return true }
-                return CastleWalk.canStep(
-                    state: self, role: role, layer: layer,
-                    fromRow: fr, fromCol: fc, toRow: tr, toCol: tc
-                )
+            let previousBlocks = self.pathFinder.extraBlocks
+            self.pathFinder.extraBlocks = { layer, row, col in
+                guard layer == .surface else { return false }
+                return seats.contains { $0.castleContains(row: row, col: col) }
+            }
+            if needsCastleWalk {
+                self.pathFinder.castleWalkCost = { layer, row, col in
+                    CastleWalk.pathCost(
+                        logic: logic,
+                        buildingStates: buildings,
+                        role: role,
+                        layer: layer,
+                        row: row,
+                        col: col
+                    )
+                }
+                self.pathFinder.castleWalkCanStep = { layer, fr, fc, tr, tc in
+                    CastleWalk.canStep(
+                        logic: logic,
+                        gameMap: map,
+                        buildingStates: buildings,
+                        role: role,
+                        layer: layer,
+                        fromRow: fr,
+                        fromCol: fc,
+                        toRow: tr,
+                        toCol: tc
+                    )
+                }
+            } else {
+                self.pathFinder.castleWalkCost = nil
+                self.pathFinder.castleWalkCanStep = nil
             }
             defer {
+                self.pathFinder.extraBlocks = previousBlocks
                 self.pathFinder.castleWalkCost = nil
                 self.pathFinder.castleWalkCanStep = nil
             }
             return self.pathFinder.path(
-                in: self.mapLogic,
+                in: logic,
                 from: from,
                 to: to,
                 useUnderground: CandleRules.hasCandles(self, person.factionId)
@@ -582,12 +617,113 @@ extension GameState {
 
     // MARK: - Potez
 
+    /// Klik na vojnika / specijalista / kralja: označi samo tu jedinicu.
+    func markClickedPerson(id: String) {
+        guard let seat = playerSeat else { return }
+        if id == MarkedPerson.kingId(seat.id), seat.kingAlive {
+            markedPeople = [MarkedPerson(id: id, name: "Kralj", colorHex: seat.colorHex)]
+            return
+        }
+        guard let person = people.person(id: id),
+              person.canBeMarked,
+              person.factionId == seat.id,
+              person.isVisible else { return }
+        markedPeople = [MarkedPerson(id: person.id, name: person.displayName, colorHex: person.colorHex)]
+    }
+
+    /// Donja traka: kralj ostaje sam, vojnici i specijalisti po vrsti.
+    func markedSelectionGroups() -> [MarkedSelectionGroup] {
+        var kings: [MarkedPerson] = []
+        var soldiers: [SoldierType: [MarkedPerson]] = [:]
+        var specialists: [String: [MarkedPerson]] = [:]
+        var other: [String: [MarkedPerson]] = [:]
+        for mark in markedPeople {
+            if mark.isKing {
+                kings.append(mark)
+                continue
+            }
+            guard let person = people.person(id: mark.id) else { continue }
+            if person.role == .soldier {
+                let type = person.resolvedSoldierType ?? .swordsman
+                soldiers[type, default: []].append(mark)
+            } else if person.role == .specialist {
+                let key = person.specialistType?.rawValue ?? "specialist"
+                specialists[key, default: []].append(mark)
+            } else {
+                other[mark.name, default: []].append(mark)
+            }
+        }
+        var groups: [MarkedSelectionGroup] = []
+        for king in kings {
+            groups.append(MarkedSelectionGroup(
+                id: king.id,
+                name: king.name,
+                colorHex: king.colorHex,
+                memberIds: [king.id],
+                isKing: true
+            ))
+        }
+        for type in SoldierType.allCases {
+            guard let members = soldiers[type], let first = members.first else { continue }
+            groups.append(MarkedSelectionGroup(
+                id: "soldier:\(type.rawValue)",
+                name: type.displayName,
+                colorHex: first.colorHex,
+                memberIds: members.map(\.id),
+                isKing: false,
+                soldierType: type
+            ))
+        }
+        for type in SpecialistType.allCases {
+            guard let members = specialists[type.rawValue], let first = members.first else { continue }
+            groups.append(MarkedSelectionGroup(
+                id: "specialist:\(type.rawValue)",
+                name: type.displayName,
+                colorHex: first.colorHex,
+                memberIds: members.map(\.id),
+                isKing: false,
+                specialistType: type
+            ))
+        }
+        if let members = specialists["specialist"], let first = members.first {
+            groups.append(MarkedSelectionGroup(
+                id: "specialist:unknown",
+                name: first.name,
+                colorHex: first.colorHex,
+                memberIds: members.map(\.id),
+                isKing: false
+            ))
+        }
+        for (name, members) in other.sorted(by: { $0.key < $1.key }) {
+            guard let first = members.first else { continue }
+            groups.append(MarkedSelectionGroup(
+                id: "other:\(name)",
+                name: name,
+                colorHex: first.colorHex,
+                memberIds: members.map(\.id),
+                isKing: false
+            ))
+        }
+        return groups
+    }
+
+    /// Klik na vrstu u traci: ostavi samo tu vrstu iz trenutne grupe.
+    func selectOnlyMarkedGroup(_ group: MarkedSelectionGroup) {
+        let keep = Set(group.memberIds)
+        markedPeople = markedPeople.filter { keep.contains($0.id) }
+    }
+
     /// Označeni (kralj / vojska / specijalisti) idu na cilj i stanu oko tog polja.
+    /// Nakon slanja oznaka nestaje; za novu naredbu treba ponovno označiti.
     func sendMarkedSoldiers(row: Int, col: Int, layer: MapLayer? = nil) {
-        let group = markedPeople
+        let group = markedPeople.filter { mark in
+            mark.isKing || people.person(id: mark.id)?.canBeMarked == true
+        }
+        if group.count != markedPeople.count {
+            markedPeople = group
+        }
         let count = group.count
         sendArmy(group, factionId: playerSeat?.id, row: row, col: col, layer: layer)
-        clearMarkedPeople()
         if !isMapEditorMode, count > 0 {
             LivePartyLog.shared.noteArmy(
                 from: self,
@@ -596,12 +732,17 @@ extension GameState {
                 col: col
             )
         }
+        if count > 0 {
+            clearMarkedPeople()
+        }
     }
 
     /// Makni oznaku (zatvori traku označenih).
     func clearMarkedPeople() {
         markedPeople = []
         groundMark = nil
+        attackHoverTargetId = nil
+        showsArcherRangeCircles = false
     }
 
     /// Pošalji danu skupinu jedinica frakcije na (row, col).
@@ -641,6 +782,8 @@ extension GameState {
         }
 
         let slots = gatherFormationSlots(count: movers.count, centerRow: row, centerCol: col)
+        // Jedan snapshot za cijelu skupinu. Objava po vojniku na 240 ljudi drži glavnu nit.
+        people.beginSnapshotBatch()
         for (index, mover) in movers.enumerated() {
             let slot = slots[min(index, slots.count - 1)]
             switch mover {
@@ -659,9 +802,11 @@ extension GameState {
                     $0.targetCol = slot.col
                     $0.targetLayer = destLayer
                     $0.pathTarget = nil
+                    $0.attackTargetId = nil
                 }
             }
         }
+        people.endSnapshotBatch()
     }
 
     /// Makni ciljnu točku kad nitko više ne ide prema njoj.
@@ -803,5 +948,8 @@ extension GameState {
         tickPopulationFlow()
         refreshCastleEnclosure()
         clearMoveOrderMarkerIfSettled()
+        if !people.isTimerRunning {
+            advanceArcherAttackOrders()
+        }
     }
 }

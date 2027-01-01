@@ -8,7 +8,8 @@
 //  rijeka nije kratka i završava u moru, uz jezero (s razmakom kopna ili obale), drugoj rijeci ili na rubu mape,
 //  rijeka i jezero se ne dodiruju ni rubom ni kutom,
 //  rijeka ne ide kroz močvaru i ne izlazi iz nje, jezera i močvare odvojene od mora,
-//  plodno u grupama uz vodu, pustinja je jedna cjelina, bez zelenog u pustinji, stabla uz zeleno.
+//  plodno u grupama uz vodu, pustinja je jedna cjelina, bez zelenog u pustinji, stabla uz zeleno,
+//  dvorac (lord start) stoji samo na tlu — 8×8 podloga od obične zemlje.
 //
 
 import CoreGraphics
@@ -579,14 +580,14 @@ enum MapTerrainGenerator {
         let radius = max(2, Int(2 + sqrt(Double(maxCells)) * 0.7))
         var painted = 0
         var coords: [MapCoordinate] = []
-        let starts = Set(map.orderedLordStarts.map { "\($0.row),\($0.col)" })
+        let reserved = castleReservedCells(on: map)
         for r in max(0, center.row - radius)...min(map.rows - 1, center.row + radius) {
             for c in max(0, center.col - radius)...min(map.cols - 1, center.col + radius) {
                 let dr = r - center.row, dc = c - center.col
                 let dist = sqrt(Double(dr * dr + dc * dc))
                 let wobble = Double(rng.next() % 100) / 100.0
                 guard dist <= Double(radius) - 0.3 + wobble else { continue }
-                guard !starts.contains("\(r),\(c)") else { continue }
+                guard !reserved.contains(MapCoordinate(row: r, col: c)) else { continue }
                 guard let cell = map.cell(row: r, col: c), isOreHost(cell) else { continue }
                 coords.append(MapCoordinate(row: r, col: c))
             }
@@ -607,10 +608,10 @@ enum MapTerrainGenerator {
         }
     }
 
-    /// Razmaknuta startna mjesta na tlu ili travi. Ne more, kamen, ruda, voda ni močvara.
+    /// Razmaknuta startna mjesta. Dvorac 8×8 sjeda samo na obično tlo (.tlo / zemlja).
     static func placeLordStarts(on map: GameMap, count: Int, seed: UInt64) {
         let n = min(GameMap.maxLordStarts, max(1, count))
-        let candidates = buildableLandCells(on: map)
+        let candidates = castleStartCells(on: map)
         guard !candidates.isEmpty else { return }
         var rng = SplitMix64(seed: seed ^ 0x57A27)
         let minDist = max(12.0, Double(min(map.rows, map.cols)) * 0.12)
@@ -619,12 +620,18 @@ enum MapTerrainGenerator {
         for _ in 0..<n {
             var picked: MapCoordinate?
             for coord in pool {
-                let ok = chosen.allSatisfy {
+                let farEnough = chosen.allSatisfy {
                     hypot(Double(coord.row - $0.row), Double(coord.col - $0.col)) >= minDist
                 }
-                if ok {
+                let noOverlap = chosen.allSatisfy { !castleFootprintsOverlap(coord, $0) }
+                if farEnough && noOverlap {
                     picked = coord
                     break
+                }
+            }
+            if picked == nil {
+                picked = pool.first { coord in
+                    chosen.allSatisfy { !castleFootprintsOverlap(coord, $0) }
                 }
             }
             if picked == nil, let fallback = pool.first { picked = fallback }
@@ -634,9 +641,11 @@ enum MapTerrainGenerator {
         }
         var starts: [Int: MapCoordinate] = [:]
         for (i, coord) in chosen.enumerated() {
+            paintCastleEarthPad(on: map, around: coord)
             starts[i + 1] = coord
         }
         map.replaceLordStarts(starts)
+        map.objectWillChange.send()
     }
 
     /// Stabla: većina na ili uz plodnu zemlju; dio u šumskim grupama.
@@ -769,11 +778,90 @@ enum MapTerrainGenerator {
         return false
     }
 
-    private static func isBuildableStart(_ cell: MapCell) -> Bool {
-        switch cell.povrsina {
-        case .tlo, .trava: return cell.buildable && cell.resource == nil
+    /// Dvorac je 8×8 i sjedi oko startne ćelije, kao `RealmSeat.castleFootprint`.
+    private static func castleFootprint(around start: MapCoordinate) -> (row: Int, col: Int, width: Int, height: Int) {
+        let w = ObjectDimensions.castle.cellWidth
+        let h = ObjectDimensions.castle.cellHeight
+        let row0 = Int(floor(Double(start.row) - Double(h) / 2.0 + 0.5))
+        let col0 = Int(floor(Double(start.col) - Double(w) / 2.0 + 0.5))
+        return (row0, col0, w, h)
+    }
+
+    private static func castleFootprintFits(map: GameMap, start: MapCoordinate) -> Bool {
+        let fp = castleFootprint(around: start)
+        return fp.row >= 0 && fp.col >= 0
+            && fp.row + fp.height <= map.rows
+            && fp.col + fp.width <= map.cols
+    }
+
+    private static func castleFootprintsOverlap(_ a: MapCoordinate, _ b: MapCoordinate) -> Bool {
+        let fa = castleFootprint(around: a)
+        let fb = castleFootprint(around: b)
+        return fa.row < fb.row + fb.height && fa.row + fa.height > fb.row
+            && fa.col < fb.col + fb.width && fa.col + fa.width > fb.col
+    }
+
+    private static func forEachCastleCell(
+        map: GameMap,
+        start: MapCoordinate,
+        _ body: (Int, Int, MapCell) -> Bool
+    ) -> Bool {
+        let fp = castleFootprint(around: start)
+        for r in fp.row..<(fp.row + fp.height) {
+            for c in fp.col..<(fp.col + fp.width) {
+                guard let cell = map.cell(row: r, col: c) else { return false }
+                if !body(r, c, cell) { return false }
+            }
+        }
+        return true
+    }
+
+    /// Voda, more i močvara ostaju netaknuti; dvorac ne smije stajati na njima.
+    private static func isWaterLikeCastleSurface(_ surface: PovrsinaType) -> Bool {
+        switch surface {
+        case .voda, .more, .mocvara: return true
         default: return false
         }
+    }
+
+    private static func castlePadIsDryLand(map: GameMap, start: MapCoordinate) -> Bool {
+        guard castleFootprintFits(map: map, start: start) else { return false }
+        return forEachCastleCell(map: map, start: start) { _, _, cell in
+            !isWaterLikeCastleSurface(cell.povrsina)
+        }
+    }
+
+    private static func castlePadIsSeaFree(map: GameMap, start: MapCoordinate) -> Bool {
+        guard castleFootprintFits(map: map, start: start) else { return false }
+        return forEachCastleCell(map: map, start: start) { _, _, cell in
+            cell.povrsina != .more
+        }
+    }
+
+    /// Pretvori 8×8 dvorca u običnu zemlju i makni naslage. More se ne prepisuje.
+    private static func paintCastleEarthPad(on map: GameMap, around start: MapCoordinate) {
+        let fp = castleFootprint(around: start)
+        for r in fp.row..<(fp.row + fp.height) {
+            for c in fp.col..<(fp.col + fp.width) {
+                let coord = MapCoordinate(row: r, col: c)
+                guard let cell = map.cell(row: r, col: c), cell.povrsina != .more else { continue }
+                map.setSurface(at: coord, .tlo, publish: false)
+                map.setDeposit(at: coord, nil, publish: false)
+            }
+        }
+    }
+
+    private static func castleReservedCells(on map: GameMap) -> Set<MapCoordinate> {
+        var reserved: Set<MapCoordinate> = []
+        for start in map.orderedLordStarts {
+            let fp = castleFootprint(around: start)
+            for r in fp.row..<(fp.row + fp.height) {
+                for c in fp.col..<(fp.col + fp.width) {
+                    reserved.insert(MapCoordinate(row: r, col: c))
+                }
+            }
+        }
+        return reserved
     }
 
     /// Trstika samo na rubu močvare: močvarna ćelija čiji susjed nije močvara.
@@ -1009,33 +1097,22 @@ enum MapTerrainGenerator {
         return list
     }
 
-    private static func buildableLandCells(on map: GameMap) -> [MapCoordinate] {
-        var list: [MapCoordinate] = []
-        let margin = 4
-        for r in margin..<(map.rows - margin) {
-            for c in margin..<(map.cols - margin) {
-                guard let cell = map.cell(row: r, col: c), isBuildableStart(cell) else { continue }
-                var flat = true
-                for dr in -1...1 where flat {
-                    for dc in -1...1 {
-                        guard let n = map.cell(row: r + dr, col: c + dc), isBuildableStart(n) else {
-                            flat = false
-                            break
-                        }
-                    }
-                }
-                if flat { list.append(MapCoordinate(row: r, col: c)) }
-            }
-        }
-        if !list.isEmpty { return list }
-        var loose: [MapCoordinate] = []
+    /// Kandidati čiji 8×8 dvorac stane na mapu. Prvo suho kopno, zatim bilo što osim mora.
+    private static func castleStartCells(on map: GameMap) -> [MapCoordinate] {
+        var dry: [MapCoordinate] = []
+        var noSea: [MapCoordinate] = []
         for r in 0..<map.rows {
             for c in 0..<map.cols {
-                guard let cell = map.cell(row: r, col: c), isBuildableStart(cell) else { continue }
-                loose.append(MapCoordinate(row: r, col: c))
+                let coord = MapCoordinate(row: r, col: c)
+                if castlePadIsDryLand(map: map, start: coord) {
+                    dry.append(coord)
+                } else if castlePadIsSeaFree(map: map, start: coord) {
+                    noSea.append(coord)
+                }
             }
         }
-        return loose
+        if !dry.isEmpty { return dry }
+        return noSea
     }
 
     // MARK: - Coast / sea

@@ -12,6 +12,7 @@ import Foundation
 enum SoldierType: String, Codable, CaseIterable, Identifiable {
     case archer
     case armoredArcher
+    case crossbowman
     case spearman
     case shieldSpearman
     case swordsman
@@ -27,6 +28,7 @@ enum SoldierType: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .archer: return "Strijelac"
         case .armoredArcher: return "Strijelac u oklopu"
+        case .crossbowman: return "Samostrijelac"
         case .spearman: return "Kopljanik"
         case .shieldSpearman: return "Kopljanik sa štitom"
         case .swordsman: return "Mačevalac"
@@ -43,6 +45,7 @@ enum SoldierType: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .archer: return [.bow: 1]
         case .armoredArcher: return [.bow: 1, .shield: 1]
+        case .crossbowman: return [.crossbow: 1]
         case .spearman: return [.spear: 1]
         case .shieldSpearman: return [.spear: 1, .shield: 1]
         case .swordsman: return [.sword: 1]
@@ -57,7 +60,7 @@ enum SoldierType: String, Codable, CaseIterable, Identifiable {
     var gold: Int {
         switch self {
         case .archer, .spearman: return 5
-        case .swordsman: return 8
+        case .crossbowman, .swordsman: return 8
         case .armoredArcher, .shieldSpearman: return 10
         case .shieldSwordsman: return 12
         case .heavyInfantry, .mountedArcher: return 15
@@ -74,6 +77,7 @@ enum SoldierType: String, Codable, CaseIterable, Identifiable {
         case .knight: return 1.6
         case .archer: return 1.4
         case .spearman: return 1.3
+        case .crossbowman: return 1.2
         case .armoredArcher, .swordsman: return 1.1
         case .shieldSpearman: return 1.0
         case .shieldSwordsman: return 0.9
@@ -85,6 +89,7 @@ enum SoldierType: String, Codable, CaseIterable, Identifiable {
     var health: Int {
         switch self {
         case .archer: return 60
+        case .crossbowman: return 65
         case .spearman: return 70
         case .armoredArcher: return 90
         case .swordsman: return 100
@@ -101,10 +106,11 @@ enum SoldierType: String, Codable, CaseIterable, Identifiable {
     var attackPower: Int {
         switch self {
         case .archer: return 12
-        case .spearman: return 14
         case .armoredArcher: return 13
+        case .crossbowman: return 18
+        case .spearman: return 22
         case .swordsman: return 18
-        case .shieldSpearman: return 16
+        case .shieldSpearman: return 24
         case .shieldSwordsman: return 20
         case .heavyInfantry: return 24
         case .mountedArcher: return 15
@@ -128,6 +134,7 @@ enum SoldierType: String, Codable, CaseIterable, Identifiable {
     var mainWeapon: Good {
         switch self {
         case .archer, .armoredArcher, .mountedArcher: return .bow
+        case .crossbowman: return .crossbow
         case .spearman, .shieldSpearman, .lancer: return .spear
         case .swordsman, .shieldSwordsman, .heavyInfantry, .knight: return .sword
         }
@@ -141,6 +148,7 @@ enum SoldierType: String, Codable, CaseIterable, Identifiable {
     static func legacy(weapon: Good?) -> SoldierType {
         switch weapon {
         case .bow: return .archer
+        case .crossbow: return .crossbowman
         case .spear: return .spearman
         default: return .swordsman
         }

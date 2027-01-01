@@ -58,8 +58,26 @@ enum CastleWalk {
         row: Int,
         col: Int
     ) -> PathCellCost {
+        pathCost(
+            logic: state.mapLogic,
+            buildingStates: state.buildingStates,
+            role: role,
+            layer: layer,
+            row: row,
+            col: col
+        )
+    }
+
+    static func pathCost(
+        logic: MapLogic,
+        buildingStates: [String: BuildingState],
+        role: PersonRole,
+        layer: MapLayer,
+        row: Int,
+        col: Int
+    ) -> PathCellCost {
         guard layer == .surface else { return .default }
-        guard let placement = state.mapLogic.surface.placement(row: row, col: col) else {
+        guard let placement = logic.surface.placement(row: row, col: col) else {
             return .default
         }
         let id = placement.objectId
@@ -72,7 +90,7 @@ enum CastleWalk {
             return role == .soldier ? .walkable(1.15) : .blocked
         }
         if TowerKind.isTower(id) {
-            let mode = state.buildingStates[placement.id]?.towerPassage ?? .ulaz
+            let mode = buildingStates[placement.id]?.towerPassage ?? .ulaz
             switch mode {
             case .prolaz: return .walkable(1.0)
             case .ulaz: return role == .soldier ? .walkable(1.05) : .blocked
@@ -94,29 +112,73 @@ enum CastleWalk {
         toRow: Int,
         toCol: Int
     ) -> Bool {
+        canStep(
+            logic: state.mapLogic,
+            gameMap: state.gameMap,
+            buildingStates: state.buildingStates,
+            role: role,
+            layer: layer,
+            fromRow: fromRow,
+            fromCol: fromCol,
+            toRow: toRow,
+            toCol: toCol
+        )
+    }
+
+    static func canStep(
+        logic: MapLogic,
+        gameMap: GameMap,
+        buildingStates: [String: BuildingState],
+        role: PersonRole,
+        layer: MapLayer,
+        fromRow: Int,
+        fromCol: Int,
+        toRow: Int,
+        toCol: Int
+    ) -> Bool {
         guard layer == .surface, role == .soldier else { return true }
-        let fromElev = isElevatedAt(state: state, row: fromRow, col: fromCol)
-        let toElev = isElevatedAt(state: state, row: toRow, col: toCol)
+        let fromElev = isElevatedAt(logic: logic, row: fromRow, col: fromCol)
+        let toElev = isElevatedAt(logic: logic, row: toRow, col: toCol)
         if fromElev == toElev { return true }
         // Prijelaz tlo ↔ vrh samo na točki penjanja.
-        return isClimbAccess(state: state, row: fromRow, col: fromCol)
-            || isClimbAccess(state: state, row: toRow, col: toCol)
+        return isClimbAccess(logic: logic, gameMap: gameMap, buildingStates: buildingStates, row: fromRow, col: fromCol)
+            || isClimbAccess(logic: logic, gameMap: gameMap, buildingStates: buildingStates, row: toRow, col: toCol)
     }
 
     static func isElevatedAt(state: GameState, row: Int, col: Int) -> Bool {
-        guard let p = state.mapLogic.surface.placement(row: row, col: col) else { return false }
+        isElevatedAt(logic: state.mapLogic, row: row, col: col)
+    }
+
+    static func isElevatedAt(logic: MapLogic, row: Int, col: Int) -> Bool {
+        guard let p = logic.surface.placement(row: row, col: col) else { return false }
         return isElevated(objectId: p.objectId)
     }
 
     /// Ljestve na zidu, stepenice, kula (ulaz/prolaz), ili vrata uz zid.
     static func isClimbAccess(state: GameState, row: Int, col: Int) -> Bool {
-        guard let placement = state.mapLogic.surface.placement(row: row, col: col) else { return false }
+        isClimbAccess(
+            logic: state.mapLogic,
+            gameMap: state.gameMap,
+            buildingStates: state.buildingStates,
+            row: row,
+            col: col
+        )
+    }
+
+    static func isClimbAccess(
+        logic: MapLogic,
+        gameMap: GameMap,
+        buildingStates: [String: BuildingState],
+        row: Int,
+        col: Int
+    ) -> Bool {
+        guard let placement = logic.surface.placement(row: row, col: col) else { return false }
         let id = placement.objectId
 
         if WallParent.isWall(objectId: id) {
             // Ljestve na zidu ili stepenice uz zid — ulaz na krunu.
-            if state.buildingStates[placement.id]?.hasLadder == true { return true }
-            if WallClimbRules.adjacentSteps(row: row, col: col, map: state.gameMap) { return true }
+            if buildingStates[placement.id]?.hasLadder == true { return true }
+            if WallClimbRules.adjacentSteps(row: row, col: col, map: gameMap) { return true }
             return false
         }
         if id == Steps.objectId || id == Ladder.objectId {
@@ -127,7 +189,7 @@ enum CastleWalk {
             return true
         }
         if id == Gates.objectId {
-            return adjacentWall(state: state, row: row, col: col) != nil
+            return WallClimbRules.adjacentWall(row: row, col: col, map: gameMap) != nil
         }
         return false
     }

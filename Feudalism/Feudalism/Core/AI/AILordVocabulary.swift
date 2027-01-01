@@ -17,12 +17,22 @@ struct AILordVocabulary: Codable, Equatable {
 
     static let current = build(from: .current)
 
+    /// Potezi vojnika koje igrač ima: označi, pošalji, obuči svaku vrstu.
+    /// Borba je automatska kad su vojnici u dometu — nema zasebnog napada.
+    static var startingSoldierActions: [String] {
+        ["action:mark_army", "action:send_army"]
+            + SoldierType.allCases.map { "action:train:\($0.id)" }
+    }
+
     func index(of token: String) -> Int? {
         tokens.firstIndex(of: token)
     }
 
     static func build(from rules: AILordRulebook) -> AILordVocabulary {
-        let actions = rules.actions.map(\.id)
+        var actions = rules.actions.map(\.id)
+        for id in startingSoldierActions where !actions.contains(id) {
+            actions.append(id)
+        }
 
         var tokens: [String] = []
         tokens += rules.buildings.map { "building:\($0.objectId)" }
@@ -35,6 +45,9 @@ struct AILordVocabulary: Codable, Equatable {
         tokens += rules.campaigns.map { "campaign:\($0.id)" }
         tokens += FactionRelation.allCases.map { "relation:\($0.rawValue)" }
         tokens += actions
+        for id in startingSoldierActions where !tokens.contains(id) {
+            tokens.append(id)
+        }
         return AILordVocabulary(tokens: tokens, actions: actions)
     }
 }

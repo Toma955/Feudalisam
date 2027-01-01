@@ -229,30 +229,52 @@ struct MapTerrainGeneratorTests {
         }
     }
 
-    @Test("lord starts sit on soil or grass, never sea, stone, or iron")
-    func startsSitOnSoilOrGrass() {
+    @Test("lord starts and the 8x8 castle footprint sit only on plain earth")
+    func startsSitOnEarthFootprint() {
+        let castleW = ObjectDimensions.castle.cellWidth
+        let castleH = ObjectDimensions.castle.cellHeight
         for seed: UInt64 in [7, 42, 88, 2027] {
             var params = MapGenerationParams.default
             params.seed = seed
             params.startPositions = 4
             params.iron = 0.05
             params.stone = 0.06
+            params.fertile = 0.20
+            params.desert = 0.10
+            params.swamps = 0.08
             let generated = MapTerrainGenerator.generate(rows: 80, cols: 80, params: params)
             let map = GameMap(rows: 80, cols: 80, cells: generated.cells, vertexHeights: generated.vertexHeights)
             MapTerrainGenerator.applyDecorations(to: map, params: params)
             #expect(map.orderedLordStarts.count == 4)
             for start in map.orderedLordStarts {
-                let cell = map.cell(row: start.row, col: start.col)
-                #expect(cell != nil)
-                let surface = cell?.povrsina
-                #expect(surface == .tlo || surface == .trava)
-                #expect(surface != .more)
-                #expect(surface != .kamen)
-                #expect(surface != .zeljezo)
-                #expect(surface != .voda)
-                #expect(surface != .mocvara)
-                #expect(cell?.resource != .stone)
-                #expect(cell?.resource != .iron)
+                // Isto kao RealmSeat.castleFootprint: 8×8 oko startne ćelije.
+                let row0 = start.row - castleH / 2
+                let col0 = start.col - castleW / 2
+                #expect(row0 >= 0)
+                #expect(col0 >= 0)
+                #expect(row0 + castleH <= map.rows)
+                #expect(col0 + castleW <= map.cols)
+                let startCell = map.cell(row: start.row, col: start.col)
+                #expect(startCell?.povrsina == .tlo)
+                #expect(startCell?.resource == nil)
+                for r in row0..<(row0 + castleH) {
+                    for c in col0..<(col0 + castleW) {
+                        let cell = map.cell(row: r, col: c)
+                        #expect(cell != nil)
+                        #expect(cell?.povrsina == .tlo)
+                        #expect(cell?.povrsina != .trava)
+                        #expect(cell?.povrsina != .plodna)
+                        #expect(cell?.povrsina != .pustinja)
+                        #expect(cell?.povrsina != .obala)
+                        #expect(cell?.povrsina != .kamen)
+                        #expect(cell?.povrsina != .zeljezo)
+                        #expect(cell?.povrsina != .voda)
+                        #expect(cell?.povrsina != .mocvara)
+                        #expect(cell?.povrsina != .more)
+                        #expect(cell?.resource != .stone)
+                        #expect(cell?.resource != .iron)
+                    }
+                }
             }
         }
     }

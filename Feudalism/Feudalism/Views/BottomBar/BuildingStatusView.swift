@@ -813,6 +813,7 @@ private struct MarketStockPanel: View {
         case .spear: return "spear_resource"
         case .sword: return "sword_resource"
         case .bow: return "bow_and_sparrow_resouce"
+        case .crossbow: return "crosbow_resource"
         default: return good.rawValue
         }
     }
