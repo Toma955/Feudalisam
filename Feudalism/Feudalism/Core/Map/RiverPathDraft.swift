@@ -55,8 +55,10 @@ struct RiverPathDraft: Equatable {
         pad == .mocvara ? .mocvara : .voda
     }
 
-    /// Indeks kretanja nakon bojanja. Rijeka / jezero / močvara = neprohodno.
-    var paintedMovementIndex: Double { 0 }
+    /// Indeks kretanja nakon bojanja. Rijeka/jezero neprohodno; močvara prolazna ali spora.
+    var paintedMovementIndex: Double {
+        pad == .mocvara ? TerrainRules.swampIfPassableSpeedFactor : 0
+    }
 
     mutating func clamp() {
         curve = min(1, max(0, curve))

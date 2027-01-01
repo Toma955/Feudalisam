@@ -57,20 +57,21 @@ enum PovrsinaType: Int, Codable, CaseIterable, Identifiable {
     }
 
     /// 1 = normalno, 0 = neprohodno.
-    /// Voda (rijeka/jezero), more i močvara su uvijek neprohodni za ljude i vojnike.
+    /// Rijeka/jezero/more neprohodni; močvara prolazna ali spora (duckweed).
     var defaultMovementIndex: Double {
         switch self {
         case .tlo, .plodna, .trava: return 1
         case .pustinja, .obala: return 0.8
         case .kamen, .zeljezo: return 0.6
-        case .mocvara, .voda, .more: return 0
+        case .mocvara: return TerrainRules.swampIfPassableSpeedFactor
+        case .voda, .more: return 0
         }
     }
 
-    /// Teren po kojem se ne smije hodati (rijeka, jezero, more, močvara).
+    /// Teren po kojem se ne smije hodati (rijeka, jezero, more — močvara je prolazna).
     var blocksWalking: Bool {
         switch self {
-        case .voda, .more, .mocvara: return true
+        case .voda, .more: return true
         default: return false
         }
     }

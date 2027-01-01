@@ -62,15 +62,15 @@ enum MapTextureCatalog {
 
     static func fallbackColor(_ surface: PovrsinaType) -> (CGFloat, CGFloat, CGFloat) {
         switch surface {
-        case .pustinja: return (0.93, 0.80, 0.45)
+        case .pustinja: return (0.58, 0.44, 0.24)
         case .kamen: return (0.55, 0.55, 0.58)
         case .zeljezo: return (0.45, 0.28, 0.24)
         case .tlo: return (0.40, 0.27, 0.15)
         case .trava: return (0.38, 0.58, 0.24)
         case .plodna: return (0.20, 0.62, 0.18)
-        case .more: return (0.05, 0.20, 0.65)
-        case .mocvara: return (0.30, 0.40, 0.25)
-        case .voda: return (0.25, 0.60, 1.00)
+        case .more: return (0.04, 0.18, 0.42)
+        case .mocvara: return (0.30, 0.46, 0.20)
+        case .voda: return (0.28, 0.72, 0.90)
         case .obala: return (0.90, 0.78, 0.48)
         }
     }

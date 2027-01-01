@@ -229,7 +229,7 @@ enum TerrainCatalog {
                 depth: "—",
                 surface: .mocvara,
                 chain: "ne gradi se",
-                note: "Neprohodno; sporije (\(String(format: "%.2f", TerrainRules.swampIfPassableSpeedFactor))) ako se otvori"
+                note: "Prolazna, sporije ×\(String(format: "%.2f", TerrainRules.swampIfPassableSpeedFactor)); mutnozelena duckweed"
             ),
             TerrainCatalogEntry(
                 id: "terrain:road",

@@ -228,13 +228,14 @@ enum TextMapCapture {
 
     /// 0 ne prolazi, 0.5 spor teren, 1 ravno, 1.5 padina ili cesta, 2 oboje.
     private static func walkCode(cell: MapCell, road: Bool, sloped: Bool, blocked: Bool) -> String {
-        // Rijeka, jezero, more i močvara uvijek neprohodni.
+        // Rijeka, jezero, more neprohodni; močvara prolazna ali spora.
         if blocked || !cell.walkable || cell.movementIndex <= 0 || cell.povrsina.blocksWalking {
             return "0"
         }
         if sloped && road { return "2" }
         if sloped || road { return "1.5" }
         switch cell.povrsina {
+        case .mocvara: return "0.5"
         case .pustinja, .kamen, .obala: return "0.5"
         default: return "1"
         }

@@ -1,7 +1,7 @@
 {
   "_upute": "Opće podloge: PNG/JPG u ovoj mapi. More: map/sea/wall (Rock035_*_Color/NormalGL/Roughness), map/sea/coast (Ground095A_*), map/sea/bottom (kasnije). Rijeka: map/river/... . Preferira se *_Color.jpg.",
   "teksture": {
-    "D": { "naziv": "Pustinja", "datoteka": "map_pustinja", "boja": [0.93, 0.80, 0.45] },
+    "D": { "naziv": "Pustinja", "datoteka": "map_pustinja", "boja": [0.58, 0.44, 0.24] },
     "G": { "naziv": "Poluplodna zemlja", "datoteka": "map_poluplodna", "boja": [0.62, 0.66, 0.32] },
     "F": { "naziv": "Plodna zemlja", "datoteka": "map_plodna", "boja": [0.20, 0.62, 0.18] },
     "T": { "naziv": "Trava", "datoteka": "map_trava", "boja": [0.38, 0.58, 0.24] },

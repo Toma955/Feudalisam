@@ -478,21 +478,23 @@ struct PadPreviewView: NSViewRepresentable {
         case .trava:
             tile.addChildNode(grassTile())
         case .plodna:
-            tile.addChildNode(flat(NSColor(red: 0.16, green: 0.68, blue: 0.22, alpha: 1)))
+            tile.addChildNode(grassTile())
         case .kamen:
             tile.addChildNode(stoneTile())
         case .zeljezo:
             tile.addChildNode(ironTile())
-        case .rijeka, .jezero:
-            tile.addChildNode(waterTile(sea: false))
+        case .rijeka:
+            tile.addChildNode(waterTile(kind: .river))
+        case .jezero:
+            tile.addChildNode(waterTile(kind: .lake))
         case .more:
-            tile.addChildNode(waterTile(sea: true))
+            tile.addChildNode(waterTile(kind: .sea))
         case .pijesak:
-            tile.addChildNode(flat(NSColor(red: 0.86, green: 0.74, blue: 0.46, alpha: 1)))
+            tile.addChildNode(sandTile())
         case .obicno:
             tile.addChildNode(soilTile())
         case .mocvara:
-            tile.addChildNode(flat(NSColor(red: 0.28, green: 0.38, blue: 0.22, alpha: 1)))
+            tile.addChildNode(waterTile(kind: .swamp))
         case .obrisi:
             tile.addChildNode(flat(NSColor(white: 0.35, alpha: 1)))
         }
@@ -501,7 +503,7 @@ struct PadPreviewView: NSViewRepresentable {
         tile.runAction(spin)
         let camera = SCNNode()
         camera.camera = SCNCamera()
-        if pad == .trava {
+        if pad == .trava || pad == .plodna {
             camera.position = SCNVector3(0.85, 0.38, 1.05)
             camera.look(at: SCNVector3(0, 0.16, 0))
         } else if pad == .kamen {
@@ -516,6 +518,9 @@ struct PadPreviewView: NSViewRepresentable {
         } else if pad == .obicno {
             camera.position = SCNVector3(1.05, 0.85, 1.25)
             camera.look(at: SCNVector3(0, 0.1, 0))
+        } else if pad == .pijesak {
+            camera.position = SCNVector3(0.95, 0.55, 1.15)
+            camera.look(at: SCNVector3(0, 0.1, 0))
         } else {
             camera.position = SCNVector3(2.2, 1.8, 2.4)
             camera.look(at: SCNVector3(0, 0.1, 0))
@@ -528,6 +533,10 @@ struct PadPreviewView: NSViewRepresentable {
         GrassPatch.make()
     }
 
+    private func sandTile() -> SCNNode {
+        SandDune.make()
+    }
+
     private func stoneTile() -> SCNNode {
         RockPile.make()
     }
@@ -536,13 +545,20 @@ struct PadPreviewView: NSViewRepresentable {
         RockPile.makeIron()
     }
 
-    private func waterTile(sea: Bool) -> SCNNode {
+    private func waterTile(kind: WaterSurfaceKind) -> SCNNode {
         let root = SCNNode()
         let bed = SCNBox(width: 2.2, height: 0.14, length: 2.2, chamferRadius: 0)
         let bedMat = SCNMaterial()
-        bedMat.diffuse.contents = sea
-            ? NSColor(calibratedRed: 0.03, green: 0.12, blue: 0.28, alpha: 1)
-            : NSColor(calibratedRed: 0.62, green: 0.58, blue: 0.40, alpha: 1)
+        switch kind {
+        case .sea:
+            bedMat.diffuse.contents = NSColor(calibratedRed: 0.03, green: 0.12, blue: 0.28, alpha: 1)
+        case .swamp:
+            bedMat.diffuse.contents = NSColor(calibratedRed: 0.18, green: 0.32, blue: 0.22, alpha: 1)
+        case .lake:
+            bedMat.diffuse.contents = NSColor(calibratedRed: 0.40, green: 0.52, blue: 0.48, alpha: 1)
+        case .river:
+            bedMat.diffuse.contents = NSColor(calibratedRed: 0.55, green: 0.62, blue: 0.48, alpha: 1)
+        }
         bedMat.lightingModel = .lambert
         bed.materials = [bedMat]
         let bedNode = SCNNode(geometry: bed)
@@ -553,9 +569,14 @@ struct PadPreviewView: NSViewRepresentable {
         plane.widthSegmentCount = 42
         plane.heightSegmentCount = 42
         let water = SCNMaterial()
-        if sea {
+        switch kind {
+        case .sea:
             RiverWaterShader.applySeaSurfaceWaves(to: water)
-        } else {
+        case .swamp:
+            RiverWaterShader.applySwampSurface(to: water)
+        case .lake:
+            RiverWaterShader.applyLakeSurface(to: water)
+        case .river:
             RiverWaterShader.applyRiverSurface(to: water)
         }
         plane.materials = [water]

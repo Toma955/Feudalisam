@@ -91,7 +91,7 @@ enum GameCatalogLaw {
             AIMatchLesson(
                 id: "law:terrain:movement",
                 title: "Zakon · Teren i kretanje",
-                detail: "Obično tlo brzina 1; pijesak/obala sporije; kamen/željezo sporije; rijeka/jezero/more/močvara neprohodni. Cesta ×\(String(format: "%.2f", TerrainRules.roadSpeedFactor)).",
+                detail: "Obično tlo brzina 1; pijesak/obala sporije; kamen/željezo sporije; močvara prolazna ×\(String(format: "%.2f", TerrainRules.swampIfPassableSpeedFactor)); rijeka/jezero/more neprohodni. Cesta ×\(String(format: "%.2f", TerrainRules.roadSpeedFactor)).",
                 trait: "expansion",
                 delta: 0.03
             ),

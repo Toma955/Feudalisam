@@ -271,16 +271,20 @@ enum SeaBasin {
         var wallVerts: [SCNVector3] = []
         var wallUV: [CGPoint] = []
         var wallIdx: [Int32] = []
-        /// Rub mape: prozirna plava ispuna (volumen vode), ne stijena.
+        /// Rub mape: plava ispuna (volumen vode), ne stijena.
         var fillVerts: [SCNVector3] = []
         var fillUV: [CGPoint] = []
         var fillIdx: [Int32] = []
+        /// Zatvorene kocke volumena — vidi se iz svakog kuta (NE MICATI).
+        var volVerts: [SCNVector3] = []
+        var volUV: [CGPoint] = []
+        var volIdx: [Int32] = []
 
-        /// Površina vode u ravnini ruba korita (isti vrh kao ispuna — ne lebdi).
+        /// Površina vode u ravnini ruba korita.
         let waterHeight: CGFloat = 0
-        /// Ispuna ide malo iznad površine da pokrije vrhove valova (nema razmaka).
-        let fillTop: CGFloat = 0.12
-        /// Bez uvlačenja — rub površine = rub ispune.
+        /// Vrh ispune malo ispod površine — bez plave trake / z-fighta.
+        let fillTop: CGFloat = 0
+        /// Bez uvlačenja — rub površine = rub mape.
         let waterEdgeInset: CGFloat = 0
 
         var seaCellCount = 0
@@ -290,11 +294,11 @@ enum SeaBasin {
             }
         }
         let allSeaCells = seaCellCount > 0 && seaCellCount == rows * cols
-        /// Metal valovi — gušća mreža da Gerstner ima vrhove (ne samo ravne triangle).
+        /// Gušća mreža = glatki grebeni (shader pomiče samo postojeće vrhove).
         let waterSubdiv: Int = {
-            if allSeaCells { return 1 } // cijela mapa: jedna mreža dolje
-            if seaCellCount > 12_000 { return 1 }
-            if seaCellCount > 4_000 { return 2 }
+            if allSeaCells { return 1 } // cijela mapa: zaseban tess dolje
+            if seaCellCount > 12_000 { return 2 }
+            if seaCellCount > 4_000 { return 3 }
             return 4
         }()
         let rockN: Int = (allSeaCells || seaCellCount > 8_000) ? 1 : rockSubdiv
@@ -403,41 +407,67 @@ enum SeaBasin {
             return onN || onS || onW || onE
         }
 
-        /// Jedna kontinuirana plava ispuna: od dna do malo iznad površine (bez horizontalnih šavova).
+        /// Rubna plava ispuna: od dna do ispod površine.
         func addWaterFillWall(
             x0: CGFloat, y0: CGFloat, x1: CGFloat, y1: CGFloat,
             basinDepth: CGFloat
         ) {
             let d = max(UndergroundTerrain.seaDepthMin, min(maxBasinDepth, basinDepth))
-            let topZ = fillTop
-            let botZ = -d
+            let topZ = fillTop - 0.05
+            let botZ = -d + 0.02
             let len = hypot(x1 - x0, y1 - y0)
-            guard len > 0.01 else { return }
-            // Jedan segment po visini → nema horizontalnih prijelaza.
+            guard len > 0.01, topZ > botZ else { return }
             let segsU = max(1, Int(ceil(Double(len / max(step, 1)))))
-            let segsV = 1
             for iu in 0..<segsU {
-                for iv in 0..<segsV {
-                    let u0 = CGFloat(iu) / CGFloat(segsU)
-                    let u1 = CGFloat(iu + 1) / CGFloat(segsU)
-                    let v0 = CGFloat(iv) / CGFloat(segsV)
-                    let v1 = CGFloat(iv + 1) / CGFloat(segsV)
-                    func corner(_ u: CGFloat, _ v: CGFloat) -> (SCNVector3, CGPoint) {
-                        let x = x0 + (x1 - x0) * u
-                        let y = y0 + (y1 - y0) * u
-                        let h = botZ + (topZ - botZ) * v
-                        return (SCNVector3(x, y, h), CGPoint(x: u * len / 4, y: v))
-                    }
-                    let (p00, uv00) = corner(u0, v0)
-                    let (p10, uv10) = corner(u1, v0)
-                    let (p11, uv11) = corner(u1, v1)
-                    let (p01, uv01) = corner(u0, v1)
-                    let b = Int32(fillVerts.count)
-                    fillVerts.append(contentsOf: [p00, p10, p11, p01])
-                    fillUV.append(contentsOf: [uv00, uv10, uv11, uv01])
-                    fillIdx.append(contentsOf: [b, b + 1, b + 2, b, b + 2, b + 3])
+                let u0 = CGFloat(iu) / CGFloat(segsU)
+                let u1 = CGFloat(iu + 1) / CGFloat(segsU)
+                func corner(_ u: CGFloat, _ v: CGFloat) -> (SCNVector3, CGPoint) {
+                    let x = x0 + (x1 - x0) * u
+                    let y = y0 + (y1 - y0) * u
+                    let h = botZ + (topZ - botZ) * v
+                    return (SCNVector3(x, y, h), CGPoint(x: u * len / 4, y: v))
                 }
+                let (p00, uv00) = corner(u0, 0)
+                let (p10, uv10) = corner(u1, 0)
+                let (p11, uv11) = corner(u1, 1)
+                let (p01, uv01) = corner(u0, 1)
+                let b = Int32(fillVerts.count)
+                fillVerts.append(contentsOf: [p00, p10, p11, p01])
+                fillUV.append(contentsOf: [uv00, uv10, uv11, uv01])
+                fillIdx.append(contentsOf: [b, b + 1, b + 2, b, b + 2, b + 3])
+                fillIdx.append(contentsOf: [b, b + 3, b + 2, b, b + 2, b + 1])
             }
+        }
+
+        /// Zatvorena kocka volumena (6 strana) — vidi se s ruba mape iz svakog kuta.
+        func addVolumeBox(
+            x0: CGFloat, x1: CGFloat, z0: CGFloat, z1: CGFloat,
+            basinDepth: CGFloat
+        ) {
+            let d = max(UndergroundTerrain.seaDepthMin, min(maxBasinDepth, basinDepth))
+            let inset = step * 0.01
+            let ax0 = x0 + inset, ax1 = x1 - inset
+            let az0 = z0 + inset, az1 = z1 - inset
+            let bot = -d + 0.05
+            let top = fillTop - 0.08
+            guard ax1 > ax0, az1 > az0, top > bot else { return }
+            func quad(_ p0: SCNVector3, _ p1: SCNVector3, _ p2: SCNVector3, _ p3: SCNVector3) {
+                let b = Int32(volVerts.count)
+                volVerts.append(contentsOf: [p0, p1, p2, p3])
+                volUV.append(contentsOf: [
+                    CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0),
+                    CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)
+                ])
+                volIdx.append(contentsOf: [b, b + 1, b + 2, b, b + 2, b + 3])
+                volIdx.append(contentsOf: [b, b + 3, b + 2, b, b + 2, b + 1])
+            }
+            let y0 = -az0, y1 = -az1
+            quad(SCNVector3(ax0, y0, bot), SCNVector3(ax1, y0, bot), SCNVector3(ax1, y1, bot), SCNVector3(ax0, y1, bot))
+            quad(SCNVector3(ax0, y0, top), SCNVector3(ax1, y0, top), SCNVector3(ax1, y1, top), SCNVector3(ax0, y1, top))
+            quad(SCNVector3(ax0, y0, bot), SCNVector3(ax1, y0, bot), SCNVector3(ax1, y0, top), SCNVector3(ax0, y0, top))
+            quad(SCNVector3(ax1, y1, bot), SCNVector3(ax0, y1, bot), SCNVector3(ax0, y1, top), SCNVector3(ax1, y1, top))
+            quad(SCNVector3(ax0, y0, bot), SCNVector3(ax0, y1, bot), SCNVector3(ax0, y1, top), SCNVector3(ax0, y0, top))
+            quad(SCNVector3(ax1, y1, bot), SCNVector3(ax1, y0, bot), SCNVector3(ax1, y0, top), SCNVector3(ax1, y1, top))
         }
 
         /// Stijena prema kopnu; na rubu mape → plava ispuna (volumen).
@@ -496,6 +526,8 @@ enum SeaBasin {
                 return
             }
             guard !isSea(gameMap, row: neighborRow, col: neighborCol) else { return }
+            // Ušće: rijeka i more dijele otvorenu vodu — zid bi ostavio tamni procjep.
+            if gameMap.cell(row: neighborRow, col: neighborCol)?.povrsina == .voda { return }
             addInwardWall(x0: x0, y0: y0, x1: x1, y1: y1, inwardX: inwardX, inwardY: inwardY, basinDepth: basinDepth)
         }
 
@@ -580,8 +612,11 @@ enum SeaBasin {
             let d = UndergroundTerrain.defaultSeaDepth
             let x0 = -halfW, x1 = halfW
             let z0 = -halfH, z1 = halfH
-            let tess = min(96, max(24, max(rows, cols) / 2))
+            // Dno rjeđe; voda ~256×256 segmenata za glatke Gerstner grebene (mapa ~200).
+            let floorTess = min(64, max(24, max(rows, cols) / 3))
+            let waterTess = min(256, max(128, max(rows, cols)))
             func addTessPlane(
+                segments: Int,
                 bx0: CGFloat, bx1: CGFloat, bz0: CGFloat, bz1: CGFloat,
                 intoVerts: inout [SCNVector3],
                 intoUV: inout [CGPoint],
@@ -590,6 +625,7 @@ enum SeaBasin {
                 heightAt: (CGFloat, CGFloat) -> CGFloat,
                 uvHeight: CGFloat
             ) {
+                let tess = max(8, segments)
                 func vert(_ x: CGFloat, _ z: CGFloat) -> Int32 {
                     let key = String(format: "%.3f_%.3f", Double(x), Double(z))
                     if let i = keyMap[key] { return i }
@@ -615,23 +651,26 @@ enum SeaBasin {
                 }
             }
             addTessPlane(
+                segments: floorTess,
                 bx0: x0, bx1: x1, bz0: z0, bz1: z1,
                 intoVerts: &floorVerts, intoUV: &floorUV, intoIdx: &floorIdx, keyMap: &floorKeyToIndex,
                 heightAt: { x, z in -d + floorDisplace(x: x, z: z) },
                 uvHeight: -d
             )
             addTessPlane(
+                segments: waterTess,
                 bx0: x0 + waterEdgeInset, bx1: x1 - waterEdgeInset,
                 bz0: z0 + waterEdgeInset, bz1: z1 - waterEdgeInset,
                 intoVerts: &waterVerts, intoUV: &waterUV, intoIdx: &waterIdx, keyMap: &waterKeyToIndex,
                 heightAt: { _, _ in waterHeight },
                 uvHeight: waterHeight
             )
-            // Rub mape: plava ispuna (volumen), ne stijena.
+            // Rub mape: plava ispuna + JEDNA velika kocka volumena (cijelo more).
             addWaterFillWall(x0: x0, y0: -z0, x1: x1, y1: -z0, basinDepth: d)
             addWaterFillWall(x0: x1, y0: -z1, x1: x0, y1: -z1, basinDepth: d)
             addWaterFillWall(x0: x0, y0: -z0, x1: x0, y1: -z1, basinDepth: d)
             addWaterFillWall(x0: x1, y0: -z1, x1: x1, y1: -z0, basinDepth: d)
+            addVolumeBox(x0: x0, x1: x1, z0: z0, z1: z1, basinDepth: d)
         } else {
             // Fallback: stare mape bez polygona — kocke po ćelijama.
             for r in 0..<rows {
@@ -645,7 +684,7 @@ enum SeaBasin {
                     let z1 = -halfH + CGFloat(r + 1) * step
                     addFloorCell(x0: x0, x1: x1, z0: z0, z1: z1, basinDepth: d)
                     addWaterCell(x0: x0, x1: x1, z0: z0, z1: z1)
-                    // Zid samo prema kopnu; rub mape → bez teksture.
+                    addVolumeBox(x0: x0, x1: x1, z0: z0, z1: z1, basinDepth: d)
                     addSeaCellWallIfInterior(row: r, col: c, neighborRow: r - 1, neighborCol: c,
                                             x0: x0, y0: -z0, x1: x1, y1: -z0, inwardX: 0, inwardY: -1, basinDepth: d)
                     addSeaCellWallIfInterior(row: r, col: c, neighborRow: r + 1, neighborCol: c,
@@ -654,6 +693,64 @@ enum SeaBasin {
                                             x0: x0, y0: -z0, x1: x0, y1: -z1, inwardX: 1, inwardY: 0, basinDepth: d)
                     addSeaCellWallIfInterior(row: r, col: c, neighborRow: r, neighborCol: c + 1,
                                             x0: x1, y0: -z1, x1: x1, y1: -z0, inwardX: -1, inwardY: 0, basinDepth: d)
+                }
+            }
+        }
+
+        // Poligon more: volumen + rubna ispuna. Veliko more → jedna kocka (performanse).
+        if !gameMap.seaPolygons.isEmpty {
+            if seaCellCount > 6_000 {
+                let d = UndergroundTerrain.defaultSeaDepth
+                addVolumeBox(x0: -halfW, x1: halfW, z0: -halfH, z1: halfH, basinDepth: d)
+            }
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    guard isSea(gameMap, row: r, col: c) else { continue }
+                    let d = seaDepthAt(row: r, col: c)
+                    let x0 = -halfW + CGFloat(c) * step
+                    let x1 = -halfW + CGFloat(c + 1) * step
+                    let z0 = -halfH + CGFloat(r) * step
+                    let z1 = -halfH + CGFloat(r + 1) * step
+                    if seaCellCount <= 6_000 {
+                        addVolumeBox(x0: x0, x1: x1, z0: z0, z1: z1, basinDepth: d)
+                    }
+                    if r == 0 {
+                        addWaterFillWall(x0: x0, y0: -z0, x1: x1, y1: -z0, basinDepth: d)
+                    }
+                    if r == rows - 1 {
+                        addWaterFillWall(x0: x1, y0: -z1, x1: x0, y1: -z1, basinDepth: d)
+                    }
+                    if c == 0 {
+                        addWaterFillWall(x0: x0, y0: -z0, x1: x0, y1: -z1, basinDepth: d)
+                    }
+                    if c == cols - 1 {
+                        addWaterFillWall(x0: x1, y0: -z1, x1: x1, y1: -z0, basinDepth: d)
+                    }
+                }
+            }
+        } else if !allSeaCells {
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    guard isSea(gameMap, row: r, col: c) else { continue }
+                    let onBorder = r == 0 || c == 0 || r == rows - 1 || c == cols - 1
+                    guard onBorder else { continue }
+                    let d = seaDepthAt(row: r, col: c)
+                    let x0 = -halfW + CGFloat(c) * step
+                    let x1 = -halfW + CGFloat(c + 1) * step
+                    let z0 = -halfH + CGFloat(r) * step
+                    let z1 = -halfH + CGFloat(r + 1) * step
+                    if r == 0 {
+                        addWaterFillWall(x0: x0, y0: -z0, x1: x1, y1: -z0, basinDepth: d)
+                    }
+                    if r == rows - 1 {
+                        addWaterFillWall(x0: x1, y0: -z1, x1: x0, y1: -z1, basinDepth: d)
+                    }
+                    if c == 0 {
+                        addWaterFillWall(x0: x0, y0: -z0, x1: x0, y1: -z1, basinDepth: d)
+                    }
+                    if c == cols - 1 {
+                        addWaterFillWall(x0: x1, y0: -z1, x1: x1, y1: -z0, basinDepth: d)
+                    }
                 }
             }
         }
@@ -727,6 +824,8 @@ enum SeaBasin {
         if !wallIdx.isEmpty {
             let wallMat = SCNMaterial()
             SeaBasinTextures.applyPBR(to: wallMat, part: .wall)
+            // Dvostrano — s vanjske strane mape / rupe inače se vidi samo šupljina.
+            wallMat.isDoubleSided = true
             let geo = makeGeo(vertices: wallVerts, uvs: wallUV, indices: wallIdx, upwardFallback: false)
             geo.materials = [wallMat]
             let n = SCNNode(geometry: geo)
@@ -735,13 +834,16 @@ enum SeaBasin {
             root.addChildNode(n)
         }
 
-        func makeVolumeFillMat(alpha: CGFloat) -> SCNMaterial {
+        func makeVolumeFillMat(opaque: Bool) -> SCNMaterial {
             let fillMat = SCNMaterial()
             fillMat.lightingModel = .constant
-            fillMat.diffuse.contents = RiverWaterShader.volumeTeal
-            fillMat.transparency = alpha
-            fillMat.transparencyMode = .singleLayer
-            fillMat.blendMode = .alpha
+            fillMat.diffuse.contents = NSColor(calibratedRed: 0.05, green: 0.28, blue: 0.48, alpha: 1)
+            // Opaque rub; kocke malo prozirnije da se dno nazire odozgo.
+            fillMat.transparency = opaque ? 0 : 0.22
+            if !opaque {
+                fillMat.transparencyMode = .singleLayer
+                fillMat.blendMode = .alpha
+            }
             fillMat.isDoubleSided = true
             fillMat.writesToDepthBuffer = false
             fillMat.readsFromDepthBuffer = true
@@ -749,14 +851,26 @@ enum SeaBasin {
             return fillMat
         }
 
-        // Rub mape: jedna kontinuirana ispuna (bez horizontalnih slojeva / šavova).
+        // Rub mape: puna plava ispuna.
         if !fillIdx.isEmpty {
             let geo = makeGeo(vertices: fillVerts, uvs: fillUV, indices: fillIdx, upwardFallback: false)
-            geo.materials = [makeVolumeFillMat(alpha: 0.28)]
+            geo.materials = [makeVolumeFillMat(opaque: true)]
             let n = SCNNode(geometry: geo)
             n.name = "seaBasinFill"
             n.categoryBitMask = 1
             n.renderingOrder = 40
+            n.castsShadow = false
+            root.addChildNode(n)
+        }
+
+        // VOLUMEN — zatvorene kocke. Ne micati. Ovo je tijelo mora s ruba mape.
+        if !volIdx.isEmpty {
+            let geo = makeGeo(vertices: volVerts, uvs: volUV, indices: volIdx, upwardFallback: false)
+            geo.materials = [makeVolumeFillMat(opaque: false)]
+            let n = SCNNode(geometry: geo)
+            n.name = "seaBasinVolume"
+            n.categoryBitMask = 1
+            n.renderingOrder = 41
             n.castsShadow = false
             root.addChildNode(n)
         }

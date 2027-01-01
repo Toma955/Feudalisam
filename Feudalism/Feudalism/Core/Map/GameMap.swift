@@ -474,6 +474,42 @@ final class GameMap: ObservableObject {
         objectWillChange.send()
     }
 
+    /// Ukloni stabla koja pokrivaju ćeliju (npr. kad se boja voda preko njih).
+    /// Vraća id-eve uklonjenih placementa.
+    @discardableResult
+    func removePlantTrees(at coordinate: MapCoordinate, publish: Bool = true) -> [String] {
+        let doomed = placements.filter {
+            BuildRules.isPlantTree($0.objectId) && $0.contains(coordinate)
+        }
+        guard !doomed.isEmpty else { return [] }
+        let ids = doomed.map(\.id)
+        let idSet = Set(ids)
+        placements.removeAll { idSet.contains($0.id) }
+        if publish { objectWillChange.send() }
+        return ids
+    }
+
+    /// Stabla na bilo kojoj vodenoj ćeliji (čišćenje postojećih mapa).
+    @discardableResult
+    func removePlantTreesFromWater(publish: Bool = true) -> [String] {
+        let doomed = placements.filter { p in
+            guard BuildRules.isPlantTree(p.objectId) else { return false }
+            for coord in p.coveredCoordinates() {
+                if let cell = cell(row: coord.row, col: coord.col),
+                   BuildRules.isWaterSurface(cell.povrsina) {
+                    return true
+                }
+            }
+            return false
+        }
+        guard !doomed.isEmpty else { return [] }
+        let ids = doomed.map(\.id)
+        let idSet = Set(ids)
+        placements.removeAll { idSet.contains($0.id) }
+        if publish { objectWillChange.send() }
+        return ids
+    }
+
     /// Primijeni štetu na placement (npr. vatra, napad). Ako HP padne na 0, placement ostaje s 0 HP (uništavanje može se obraditi pozivatelj).
     func applyDamage(placementId: String, amount: Int) {
         guard amount > 0, let idx = placements.firstIndex(where: { $0.id == placementId }) else { return }

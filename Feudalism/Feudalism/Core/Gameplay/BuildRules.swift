@@ -32,10 +32,20 @@ enum BuildRules {
         SmallRock.objectId, MediumRock.objectId, LargeRock.objectId
     ]
 
-    /// Stabla (za sada) samo na zelenoj površini.
+    /// Stabla samo na zelenoj površini — nikad more / rijeka / jezero / močvara.
     static let plantTreeObjectIds: Set<String> = [
-        Tree.objectId, Oak.objectId, Fir.objectId, Cypress.objectId, Palm.objectId
+        Tree.objectId, Oak.objectId, Fir.objectId, Cypress.objectId, Palm.objectId,
+        OrnamentalTree.objectId
     ]
+
+    /// Površine na kojima stabla ne smiju (niti se smiju ostaviti).
+    static func isWaterSurface(_ surface: PovrsinaType) -> Bool {
+        surface == .more || surface == .voda || surface == .mocvara
+    }
+
+    static func isPlantTree(_ objectId: String) -> Bool {
+        plantTreeObjectIds.contains(objectId)
+    }
 
     /// Ceste, ploče i ukras dvorca idu na bilo koju građevnu ćeliju.
     static let infrastructureObjectIds: Set<String> = [
@@ -139,14 +149,21 @@ enum BuildRules {
 
     /// Smije li se objekt na jednoj ćeliji (samo teren i oznaka ćelije).
     static func cellAllows(_ cell: MapCell, objectId: String) -> Bool {
+        // Stabla: nikad u vodi (more / rijeka / jezero / močvara).
+        if isPlantTree(objectId), isWaterSurface(cell.povrsina) {
+            return false
+        }
         switch cell.povrsina {
         case .more:
             // Stepenice smiju na more (dno mora = zadnja skala).
             return objectId == Steps.objectId
         case .voda:
             return waterObjectIds.contains(objectId)
+        case .mocvara:
+            // Močvara: nije građevna; stabla već odbijena gore.
+            return false
         default:
-            if plantTreeObjectIds.contains(objectId) {
+            if isPlantTree(objectId) {
                 return greenSurfaces.contains(cell.povrsina) && cell.buildable
             }
             return cell.buildable
@@ -207,14 +224,24 @@ enum BuildRules {
                 guard let cell = map.cell(row: r, col: c) else {
                     return "Građevina mora stati unutar mape."
                 }
-                if cell.povrsina == .more { return "Na moru se ne može graditi." }
+                if cell.povrsina == .more {
+                    if isPlantTree(objectId) { return "Stablo ne smije u more." }
+                    return "Na moru se ne može graditi."
+                }
                 if !cellAllows(cell, objectId: objectId) {
-                    if plantTreeObjectIds.contains(objectId) {
-                        return "Stablo ide samo na zelenu površinu (tlo / plodna)."
+                    if isPlantTree(objectId) {
+                        if isWaterSurface(cell.povrsina) {
+                            return "Stablo ne smije u vodu (more / rijeka / jezero / močvara)."
+                        }
+                        return "Stablo ide samo na zelenu površinu (trava / plodna)."
                     }
-                    return cell.povrsina == .voda
-                        ? "Na vodi se mogu graditi samo neki objekti."
-                        : "Na ovom području se ne može graditi."
+                    if cell.povrsina == .voda {
+                        return "Na vodi se mogu graditi samo neki objekti."
+                    }
+                    if cell.povrsina == .mocvara {
+                        return "Na močvari se ne može graditi."
+                    }
+                    return "Na ovom području se ne može graditi."
                 }
                 total += 1
                 if cellMatchesPad(cell, row: r, col: c, pad: pad, map: map) {

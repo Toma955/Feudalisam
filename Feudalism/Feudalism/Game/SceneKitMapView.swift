@@ -91,7 +91,7 @@ private func makeTerrainCGImage(gameMap: GameMap, tileImages: [PovrsinaType: CGI
     for row in 0..<rows {
         for col in 0..<cols {
             let surface = gameMap.cell(row: row, col: col)?.povrsina ?? .default
-            if surface == .tlo { continue }
+            if surface == .tlo || surface == .trava || surface == .plodna { continue }
             let y = rows - 1 - row
             let rect = CGRect(x: col * scale, y: y * scale, width: scale, height: scale)
             if let tile = tileImages[surface] {
@@ -163,7 +163,61 @@ private func terrainHeightsChecksum(gameMap: GameMap) -> Double {
     return sum
 }
 
-/// Mesh terena: gornja ploča po ćeliji (4 vrha po ćeliji – vertex visine). Svaka ćelija ima UV 0–1 da dobije jednu tilabilnu ground teksturu.
+/// Vizualna 3×3 podjela gornje plohe. Gradnja, odabir i hodanje ostaju na cijeloj ćeliji.
+private let terrainTextureSplit = TerrainCover.split
+
+private func lerpSurfacePoint(_ a: CellSurfacePoint, _ b: CellSurfacePoint, _ t: CGFloat) -> CellSurfacePoint {
+    CellSurfacePoint(
+        x: a.x + (b.x - a.x) * t,
+        z: a.z + (b.z - a.z) * t,
+        height: a.height + (b.height - a.height) * t
+    )
+}
+
+private func barycentricWeights(
+    px: CGFloat, pz: CGFloat,
+    ax: CGFloat, az: CGFloat,
+    bx: CGFloat, bz: CGFloat,
+    cx: CGFloat, cz: CGFloat
+) -> (CGFloat, CGFloat, CGFloat)? {
+    let v0x = bx - ax, v0z = bz - az
+    let v1x = cx - ax, v1z = cz - az
+    let v2x = px - ax, v2z = pz - az
+    let den = v0x * v1z - v1x * v0z
+    guard abs(den) > 1e-8 else { return nil }
+    let v = (v2x * v1z - v1x * v2z) / den
+    let w = (v0x * v2z - v2x * v0z) / den
+    let u = 1 - v - w
+    let eps: CGFloat = -0.002
+    guard u >= eps, v >= eps, w >= eps else { return nil }
+    return (u, v, w)
+}
+
+/// Točka na postojećoj ploči ćelije (4 kuta + sredina). Rub ostaje na izvornoj kocki.
+private func sampleCellSurfacePoint(_ surface: CellSurface, u: CGFloat, v: CGFloat) -> CellSurfacePoint {
+    let top = lerpSurfacePoint(surface.topLeft, surface.topRight, u)
+    let bot = lerpSurfacePoint(surface.bottomLeft, surface.bottomRight, u)
+    let plane = lerpSurfacePoint(top, bot, v)
+    let corners = [surface.topLeft, surface.topRight, surface.bottomRight, surface.bottomLeft]
+    let pairs = [(0, 1), (1, 2), (2, 3), (3, 0)]
+    var height = plane.height
+    for (ia, ib) in pairs {
+        let a = corners[ia]
+        let b = corners[ib]
+        if let (wA, wB, wC) = barycentricWeights(
+            px: plane.x, pz: plane.z,
+            ax: a.x, az: a.z,
+            bx: b.x, bz: b.z,
+            cx: surface.center.x, cz: surface.center.z
+        ) {
+            height = wA * a.height + wB * b.height + wC * surface.center.height
+            break
+        }
+    }
+    return CellSurfacePoint(x: plane.x, z: plane.z, height: height)
+}
+
+/// Mesh terena: gornja ploha 3×3 unutar ćelije za teksturu. Visine prate izvornu ploču ćelije.
 private func makeTerrainGeometryWithHeights(gameMap: GameMap) -> SCNGeometry? {
     let rows = gameMap.rows
     let cols = gameMap.cols
@@ -180,27 +234,41 @@ private func makeTerrainGeometryWithHeights(gameMap: GameMap) -> SCNGeometry? {
     let coveredByFloors = cellsCoveredByBuildingFloors(gameMap)
     for r in 0..<rows {
         for c in 0..<cols {
-            // More: rupa u gornjoj plohi — korito + voda dolaze iz SeaBasin.
-            if gameMap.cell(row: r, col: c)?.povrsina == .more { continue }
+            // More / rijeka / močvara: rupa — korito + voda iz SeaBasin / InlandWater.
+            if let pov = gameMap.cell(row: r, col: c)?.povrsina,
+               pov == .more || pov == .voda || pov == .mocvara {
+                continue
+            }
             let surface = gameMap.surface(row: r, col: c)
             let tint = terrainPadTint(gameMap.cell(row: r, col: c), gameMap: gameMap, row: r, col: c, covered: coveredByFloors)
+            let split = terrainTextureSplit
+            let stride = split + 1
             let base = Int32(vertices.count)
-            for point in surface.allPoints {
-                let x = -halfW + point.x * stepW
-                let z = -halfH + point.z * stepH
-                vertices.append(SCNVector3(x, -z, point.height))
-                let mapW = CGFloat(cols) * stepW
-                let mapH = CGFloat(rows) * stepH
-                uvs.append(CGPoint(x: (x + halfW) / mapW, y: (z + halfH) / mapH))
-                colors.append(contentsOf: tint)
+            let mapW = CGFloat(cols) * stepW
+            let mapH = CGFloat(rows) * stepH
+            for iv in 0...split {
+                for iu in 0...split {
+                    let point = sampleCellSurfacePoint(
+                        surface,
+                        u: CGFloat(iu) / CGFloat(split),
+                        v: CGFloat(iv) / CGFloat(split)
+                    )
+                    let x = -halfW + point.x * stepW
+                    let z = -halfH + point.z * stepH
+                    vertices.append(SCNVector3(x, -z, point.height))
+                    uvs.append(CGPoint(x: (x + halfW) / mapW, y: (z + halfH) / mapH))
+                    colors.append(contentsOf: tint)
+                }
             }
-            let center = base + 4
-            topIndices.append(contentsOf: [
-                base, base + 1, center,
-                base + 1, base + 2, center,
-                base + 2, base + 3, center,
-                base + 3, base, center
-            ])
+            for iv in 0..<split {
+                for iu in 0..<split {
+                    let i00 = base + Int32(iv * stride + iu)
+                    let i10 = i00 + 1
+                    let i01 = i00 + Int32(stride)
+                    let i11 = i01 + 1
+                    topIndices.append(contentsOf: [i00, i10, i11, i00, i11, i01])
+                }
+            }
         }
     }
     // Nema gornje plohe (samo more / prazno) — SeaBasin drži korito.
@@ -219,7 +287,7 @@ private func makeTerrainGeometryWithHeights(gameMap: GameMap) -> SCNGeometry? {
         let ny = e1.z * e2.x - e1.x * e2.z
         let nz = e1.x * e2.y - e1.y * e2.x
         let len = sqrt(nx * nx + ny * ny + nz * nz)
-        guard len > 1e-6 else { return SCNVector3(0, 1, 0) }
+        guard len > 1e-6 else { return SCNVector3(0, 0, -1) }
         return SCNVector3(nx / len, ny / len, nz / len)
     }
     var normals: [SCNVector3] = Array(repeating: SCNVector3(0, 0, 0), count: vertices.count)
@@ -230,24 +298,43 @@ private func makeTerrainGeometryWithHeights(gameMap: GameMap) -> SCNGeometry? {
         normals[ib].x += n.x; normals[ib].y += n.y; normals[ib].z += n.z
         normals[ic].x += n.x; normals[ic].y += n.y; normals[ic].z += n.z
     }
-    var sideBottomIndices: [Int32] = []
-    func addSideQuad(_ v: [SCNVector3], _ n: SCNVector3, winding: [Int], into indices: inout [Int32]) {
+    var sideIndices: [Int32] = []
+    var bottomIndices: [Int32] = []
+    /// Quad bok/dno: oba trokuta idu istim smjerom kao vanjska normala.
+    /// Mesh drži visinu u lokalnom Z, a čvor se rotira za terrainPlaneRotationX.
+    func addSideQuad(_ v: [SCNVector3], _ outward: SCNVector3, into indices: inout [Int32]) {
         let b = Int32(vertices.count)
         vertices.append(contentsOf: v)
-        for _ in 0..<4 { normals.append(n); colors.append(contentsOf: [1, 1, 1]) }
+        for _ in 0..<4 { normals.append(outward); colors.append(contentsOf: [1, 1, 1]) }
         // UV: U duž ruba, V = dubina podzemlja (0 = površina, 1 = dno).
         let uSpan = max(0.15, hypot(v[1].x - v[0].x, v[1].y - v[0].y) / 4)
         uvs.append(CGPoint(x: 0, y: 0))
         uvs.append(CGPoint(x: uSpan, y: 0))
         uvs.append(CGPoint(x: uSpan, y: 1))
         uvs.append(CGPoint(x: 0, y: 1))
-        indices.append(contentsOf: [
-            b + Int32(winding[0]), b + Int32(winding[1]), b + Int32(winding[2]),
-            b + Int32(winding[0]), b + Int32(winding[2]), b + Int32(winding[3])
-        ])
+        let face = triNormal(v[0], v[1], v[2])
+        let aligned = face.x * outward.x + face.y * outward.y + face.z * outward.z >= 0
+        if aligned {
+            indices.append(contentsOf: [b, b + 1, b + 2, b, b + 2, b + 3])
+        } else {
+            indices.append(contentsOf: [b, b + 2, b + 1, b, b + 3, b + 2])
+        }
     }
+    func isWaterCell(row: Int, col: Int) -> Bool {
+        guard gameMap.isValid(MapCoordinate(row: row, col: col)),
+              let s = gameMap.cell(row: row, col: col)?.povrsina else { return false }
+        return s == .more || s == .voda || s == .mocvara
+    }
+    func isLandCell(row: Int, col: Int) -> Bool {
+        gameMap.isValid(MapCoordinate(row: row, col: col)) && !isWaterCell(row: row, col: col)
+    }
+    /// Dno punog podzemlja — rub mape / donja ploha moraju ići ovdje (ne lebdeći „papir”).
+    let groundBottomZ = -UndergroundTerrain.filledHeight
+
+    // Elevacija iznad 0: male bočne stranice + dno na z=0.
     for r in 0..<rows {
         for c in 0..<cols {
+            guard isLandCell(row: r, col: c) else { continue }
             let h00 = gameMap.vertexHeightAt(vertexRow: r, vertexCol: c)
             let h01 = gameMap.vertexHeightAt(vertexRow: r, vertexCol: c + 1)
             let h10 = gameMap.vertexHeightAt(vertexRow: r + 1, vertexCol: c)
@@ -258,19 +345,67 @@ private func makeTerrainGeometryWithHeights(gameMap: GameMap) -> SCNGeometry? {
             let x1 = -halfW + CGFloat(c + 1) * stepW
             let z0 = -halfH + CGFloat(r) * stepH
             let z1 = -halfH + CGFloat(r + 1) * stepH
-            addSideQuad([SCNVector3(x0, -z0, baseZ), SCNVector3(x1, -z0, baseZ), SCNVector3(x1, -z1, baseZ), SCNVector3(x0, -z1, baseZ)], SCNVector3(0, 0, -1), winding: [0, 2, 1, 3], into: &sideBottomIndices)
-            addSideQuad([SCNVector3(x0, -z0, baseZ), SCNVector3(x1, -z0, baseZ), SCNVector3(x1, -z0, h01), SCNVector3(x0, -z0, h00)], SCNVector3(0, -1, 0), winding: [0, 1, 2, 3], into: &sideBottomIndices)
-            addSideQuad([SCNVector3(x0, -z1, baseZ), SCNVector3(x1, -z1, baseZ), SCNVector3(x1, -z1, h11), SCNVector3(x0, -z1, h10)], SCNVector3(0, 1, 0), winding: [0, 2, 1, 3], into: &sideBottomIndices)
-            addSideQuad([SCNVector3(x0, -z0, baseZ), SCNVector3(x0, -z1, baseZ), SCNVector3(x0, -z1, h10), SCNVector3(x0, -z0, h00)], SCNVector3(-1, 0, 0), winding: [0, 2, 1, 3], into: &sideBottomIndices)
-            addSideQuad([SCNVector3(x1, -z0, baseZ), SCNVector3(x1, -z1, baseZ), SCNVector3(x1, -z1, h11), SCNVector3(x1, -z0, h01)], SCNVector3(1, 0, 0), winding: [0, 1, 2, 3], into: &sideBottomIndices)
+            addSideQuad([SCNVector3(x0, -z0, baseZ), SCNVector3(x1, -z0, baseZ), SCNVector3(x1, -z1, baseZ), SCNVector3(x0, -z1, baseZ)], SCNVector3(0, 0, -1), into: &bottomIndices)
+            // Lokalni Y = −map Z, pa je vanjska normala sjevernog ruba +Y, južnog −Y.
+            addSideQuad([SCNVector3(x0, -z0, baseZ), SCNVector3(x1, -z0, baseZ), SCNVector3(x1, -z0, h01), SCNVector3(x0, -z0, h00)], SCNVector3(0, 1, 0), into: &sideIndices)
+            addSideQuad([SCNVector3(x0, -z1, baseZ), SCNVector3(x1, -z1, baseZ), SCNVector3(x1, -z1, h11), SCNVector3(x0, -z1, h10)], SCNVector3(0, -1, 0), into: &sideIndices)
+            addSideQuad([SCNVector3(x0, -z0, baseZ), SCNVector3(x0, -z1, baseZ), SCNVector3(x0, -z1, h10), SCNVector3(x0, -z0, h00)], SCNVector3(-1, 0, 0), into: &sideIndices)
+            addSideQuad([SCNVector3(x1, -z0, baseZ), SCNVector3(x1, -z1, baseZ), SCNVector3(x1, -z1, h11), SCNVector3(x1, -z0, h01)], SCNVector3(1, 0, 0), into: &sideIndices)
         }
     }
 
-    // Rub mape: bez kafene “kutije” (EarthTiles fill 0.42/0.30/0.18).
-    // Vanjski zidovi + dno su prozirni / izostavljeni — vidi se SeaBasin (voda + stijena).
+    // Puni podzemni volumen za kopno: dno na -filledHeight + zidovi na rubu mape / prema vodi.
+    // Bez ovoga rub mape izgleda kao dvije lebdeće ploče s rupa u sredini.
+    for r in 0..<rows {
+        for c in 0..<cols {
+            guard isLandCell(row: r, col: c) else { continue }
+            let h00 = gameMap.vertexHeightAt(vertexRow: r, vertexCol: c)
+            let h01 = gameMap.vertexHeightAt(vertexRow: r, vertexCol: c + 1)
+            let h10 = gameMap.vertexHeightAt(vertexRow: r + 1, vertexCol: c)
+            let h11 = gameMap.vertexHeightAt(vertexRow: r + 1, vertexCol: c + 1)
+            // Vrh volumena = površina (min 0) — ispod mora / rupe nema „zraka”.
+            let t00 = max(0, h00), t01 = max(0, h01), t10 = max(0, h10), t11 = max(0, h11)
+            let x0 = -halfW + CGFloat(c) * stepW
+            let x1 = -halfW + CGFloat(c + 1) * stepW
+            let z0 = -halfH + CGFloat(r) * stepH
+            let z1 = -halfH + CGFloat(r + 1) * stepH
+            let bot = groundBottomZ
+            // Donja ploha — puna donja mapa.
+            addSideQuad(
+                [SCNVector3(x0, -z0, bot), SCNVector3(x1, -z0, bot), SCNVector3(x1, -z1, bot), SCNVector3(x0, -z1, bot)],
+                SCNVector3(0, 0, -1), into: &bottomIndices
+            )
+            // Okomiti zid samo gdje nema susjednog kopna (rub mape ili voda/rupa).
+            if !isLandCell(row: r - 1, col: c) {
+                addSideQuad(
+                    [SCNVector3(x0, -z0, bot), SCNVector3(x1, -z0, bot), SCNVector3(x1, -z0, t01), SCNVector3(x0, -z0, t00)],
+                    SCNVector3(0, 1, 0), into: &sideIndices
+                )
+            }
+            if !isLandCell(row: r + 1, col: c) {
+                addSideQuad(
+                    [SCNVector3(x0, -z1, bot), SCNVector3(x1, -z1, bot), SCNVector3(x1, -z1, t11), SCNVector3(x0, -z1, t10)],
+                    SCNVector3(0, -1, 0), into: &sideIndices
+                )
+            }
+            if !isLandCell(row: r, col: c - 1) {
+                addSideQuad(
+                    [SCNVector3(x0, -z0, bot), SCNVector3(x0, -z1, bot), SCNVector3(x0, -z1, t10), SCNVector3(x0, -z0, t00)],
+                    SCNVector3(-1, 0, 0), into: &sideIndices
+                )
+            }
+            if !isLandCell(row: r, col: c + 1) {
+                addSideQuad(
+                    [SCNVector3(x1, -z0, bot), SCNVector3(x1, -z1, bot), SCNVector3(x1, -z1, t11), SCNVector3(x1, -z0, t01)],
+                    SCNVector3(1, 0, 0), into: &sideIndices
+                )
+            }
+        }
+    }
+
     let normalsN = normals.map { n -> SCNVector3 in
         let len = sqrt(n.x * n.x + n.y * n.y + n.z * n.z)
-        guard len > 1e-6 else { return SCNVector3(0, 1, 0) }
+        guard len > 1e-6 else { return SCNVector3(0, 0, -1) }
         return SCNVector3(n.x / len, n.y / len, n.z / len)
     }
     let vertexSource = SCNGeometrySource(vertices: vertices)
@@ -296,8 +431,15 @@ private func makeTerrainGeometryWithHeights(gameMap: GameMap) -> SCNGeometry? {
         dataOffset: 0,
         dataStride: MemoryLayout<Float>.size * 3
     )
-    let topElement = SCNGeometryElement(indices: topIndices, primitiveType: .triangles)
-    let elements: [SCNGeometryElement] = sideBottomIndices.isEmpty ? [topElement] : [topElement, SCNGeometryElement(indices: sideBottomIndices, primitiveType: .triangles)]
+    // Bokovi kopna idu u isti element kao gornja ploha, da dijele isti EarthGround materijal.
+    // Drugi SCNProgram materijal na rubu je crtao sive trokute i rupe.
+    var surfaceIndices = topIndices
+    surfaceIndices.append(contentsOf: sideIndices)
+    let topElement = SCNGeometryElement(indices: surfaceIndices, primitiveType: .triangles)
+    var elements: [SCNGeometryElement] = [topElement]
+    if !bottomIndices.isEmpty {
+        elements.append(SCNGeometryElement(indices: bottomIndices, primitiveType: .triangles))
+    }
     return SCNGeometry(sources: [vertexSource, normalSource, uvSource, colorSource], elements: elements)
 }
 
@@ -306,6 +448,7 @@ private func makeTerrainGeometryWithHeights(gameMap: GameMap) -> SCNGeometry? {
 private func terrainPadTint(_ cell: MapCell?, gameMap: GameMap, row: Int, col: Int, covered: Set<MapCoordinate> = []) -> [Float] {
     if covered.contains(MapCoordinate(row: row, col: col)) { return [1, 1, 1] }
     guard let cell, let pad = buildPadOverlayColor(cell, row: row, col: col) else { return [1, 1, 1] }
+    if terrainShaderCoversPad(cell) { return [1, 1, 1] }
     return [0.22 + pad[0] * 0.78, 0.22 + pad[1] * 0.78, 0.22 + pad[2] * 0.78]
 }
 
@@ -359,6 +502,29 @@ private func applyTerrainPBRTiled(to mat: SCNMaterial, gameMap: GameMap? = nil) 
         return
     }
     EarthGroundMaterial.applyPreview(mat)
+}
+
+/// Donja ploha podzemnog volumena ostaje podzemno tlo, ne zemlja s površine.
+private func makeLandBottomMaterial() -> SCNMaterial {
+    let bottomMat = SCNMaterial()
+    bottomMat.diffuse.contents = EarthTiles.undergroundFloorImage()
+    bottomMat.diffuse.wrapS = .repeat
+    bottomMat.diffuse.wrapT = .repeat
+    bottomMat.diffuse.contentsTransform = SCNMatrix4MakeScale(1, 1, 1)
+    bottomMat.ambient.contents = NSColor.white
+    bottomMat.specular.contents = NSColor.darkGray
+    bottomMat.isDoubleSided = true
+    bottomMat.lightingModel = .physicallyBased
+    return bottomMat
+}
+
+/// Materijali za visinski mesh: gore i bokovi kopna ista zemlja, dno podzemlje.
+private func applyHeightTerrainMaterials(to geo: SCNGeometry, top: SCNMaterial, gameMap _: GameMap) {
+    var materials: [SCNMaterial] = [top]
+    if geo.elements.count > 1 {
+        materials.append(makeLandBottomMaterial())
+    }
+    geo.materials = materials
 }
 
 /// Ravnina terena kao mreža kvadova: jedan quad po ćeliji, UV 0–1 po ćeliji da svaka kocka ima svoju ground teksturu.
@@ -417,22 +583,7 @@ private func makeHeightTerrainNode(gameMap: GameMap) -> SCNNode {
     applyTerrainPBRTiled(to: mat, gameMap: gameMap)
     let node = SCNNode()
     if let geo = makeTerrainGeometryWithHeights(gameMap: gameMap) {
-        if geo.elements.count > 1 {
-            // Bokovi + rub mape = podzemni sloj (zemlja/stijena), ne bijeli strip.
-            let sideMat = SCNMaterial()
-            sideMat.diffuse.contents = EarthTiles.undergroundFloorImage()
-                ?? NSColor(calibratedRed: 0.42, green: 0.30, blue: 0.18, alpha: 1)
-            sideMat.diffuse.wrapS = .repeat
-            sideMat.diffuse.wrapT = .repeat
-            sideMat.diffuse.contentsTransform = SCNMatrix4MakeScale(1, 1, 1)
-            sideMat.ambient.contents = NSColor.white
-            sideMat.specular.contents = NSColor.darkGray
-            sideMat.isDoubleSided = true
-            sideMat.lightingModel = .physicallyBased
-            geo.materials = [mat, sideMat]
-        } else {
-            geo.materials = [mat]
-        }
+        applyHeightTerrainMaterials(to: geo, top: mat, gameMap: gameMap)
         node.geometry = geo
     }
     node.eulerAngles.x = terrainPlaneRotationX
@@ -441,6 +592,7 @@ private func makeHeightTerrainNode(gameMap: GameMap) -> SCNNode {
     node.categoryBitMask = SceneHitMask.terrain
     node.renderingOrder = -100
     SeaBasin.attach(to: node, gameMap: gameMap)
+    InlandWater.attach(to: node, gameMap: gameMap)
     return node
 }
 
@@ -1930,6 +2082,17 @@ private func makeSelectionSurfaceGeometry(
     return geo
 }
 
+/// Shader crta travu, dine, kamen i rudu. Editor i dalje koristi boje ploče.
+private func terrainShaderCoversPad(_ cell: MapCell) -> Bool {
+    if cell.resource == .stone || cell.resource == .iron { return true }
+    switch cell.povrsina {
+    case .trava, .plodna, .pustinja, .kamen, .zeljezo:
+        return true
+    default:
+        return false
+    }
+}
+
 /// Zeleno plodno tlo, siva kamena ruda, kockasto tamnosivo/crveno željezna ruda.
 private func buildPadOverlayColor(_ cell: MapCell, row: Int, col: Int) -> [Float]? {
     switch cell.resource {
@@ -1943,23 +2106,24 @@ private func buildPadOverlayColor(_ cell: MapCell, row: Int, col: Int) -> [Float
         }
         if cell.povrsina == .kamen { return [0.62, 0.62, 0.66] }
         if cell.povrsina == .plodna { return [0.16, 0.68, 0.22] }
-        if cell.povrsina == .trava { return [0.38, 0.58, 0.24] }
-        if cell.povrsina == .tlo { return [0.40, 0.27, 0.15] }
-        if cell.povrsina == .pustinja { return [0.86, 0.76, 0.48] }
+        if cell.povrsina == .trava { return nil }
+        if cell.povrsina == .tlo { return nil }
+        if cell.povrsina == .pustinja { return [0.58, 0.44, 0.24] }
         if cell.povrsina == .obala { return [0.90, 0.78, 0.48] } // plaža / obala
-        if cell.povrsina == .voda { return [0.25, 0.55, 0.86] }
-        if cell.povrsina == .more {
-            // Dublje = tamnije plavo (seaDepth 1…10).
-            let t = Float(min(1, max(0, cell.effectiveSeaDepth / UndergroundTerrain.seaDepthMax)))
-            return [0.04 + (1 - t) * 0.06, 0.12 + (1 - t) * 0.18, 0.40 + (1 - t) * 0.35]
+        // Voda nije pad overlay — SeaBasin / InlandWater (Metal).
+        if cell.povrsina == .voda || cell.povrsina == .more || cell.povrsina == .mocvara {
+            return nil
         }
-        if cell.povrsina == .mocvara { return [0.28, 0.38, 0.22] }
         return nil
     }
 }
 
 /// Boja ćelije u sloju editora (RGB). nil = ćelija se ne boji.
 private func editorOverlayColor(_ cell: MapCell, mode: MapEditorPaintMode, row: Int, col: Int) -> [Float]? {
+    // More / rijeka / močvara: ne bojati overlay — inače izgledaju kao „pikseli” preko Metal vode.
+    if cell.povrsina == .more || cell.povrsina == .voda || cell.povrsina == .mocvara {
+        return nil
+    }
     switch mode {
     case .teren:
         let c = MapTextureCatalog.entry(for: cell.povrsina).color
@@ -2070,6 +2234,8 @@ private func makeBuildPadOverlayGeometry(gameMap: GameMap) -> SCNGeometry? {
         for c in 0..<cols {
             if hidden.contains(MapCoordinate(row: r, col: c)) { continue }
             guard let cell = gameMap.cell(row: r, col: c), let color = buildPadOverlayColor(cell, row: r, col: c) else { continue }
+            // Trava, pijesak, kamen i ruda crta shader. Ravna ploča bi ih sakrila.
+            if terrainShaderCoversPad(cell) { continue }
             let surface = gameMap.surface(row: r, col: c)
             let base = Int32(vertices.count)
             for point in surface.allPoints {
@@ -4196,31 +4362,19 @@ struct SceneKitMapView: NSViewRepresentable {
         }
         if terrainNeedsRebuild, let scene = coord.scene, let terrain = findTerrainInHierarchy(scene.rootNode),
            let newGeo = makeTerrainGeometryWithHeights(gameMap: gameState.gameMap) {
-            let numElements = newGeo.elements.count
             let oldMat = terrain.geometry?.materials.first ?? SCNMaterial()
             applyTerrainPBRTiled(to: oldMat, gameMap: gameState.gameMap)
-            // Element 0 = gornja ploha (oldMat), element 1 = bočne + donja ploča (sideMat). SceneKit: materials[i] → element i.
-            if numElements > 1 {
-                let sideMat = SCNMaterial()
-                sideMat.diffuse.contents = EarthTiles.undergroundFloorImage()
-                    ?? NSColor(calibratedRed: 0.42, green: 0.30, blue: 0.18, alpha: 1)
-                sideMat.diffuse.wrapS = .repeat
-                sideMat.diffuse.wrapT = .repeat
-                sideMat.ambient.contents = NSColor.white
-                sideMat.specular.contents = NSColor.darkGray
-                sideMat.isDoubleSided = true
-                sideMat.lightingModel = .physicallyBased
-                newGeo.materials = [oldMat, sideMat]
-            } else {
-                newGeo.materials = [oldMat]
-            }
+            // Element 0 = gornja ploha i bokovi kopna (ista zemlja), zatim dno (podzemlje).
+            applyHeightTerrainMaterials(to: newGeo, top: oldMat, gameMap: gameState.gameMap)
             terrain.geometry = newGeo
             terrain.categoryBitMask = SceneHitMask.terrain
             // Gotovo / commit: korito + Metal voda. Tijekom nacrta ostaje editor overlay.
             if gameState.mapEditorState?.seaSurfaceDraft == nil {
                 SeaBasin.attach(to: terrain, gameMap: gameState.gameMap)
+                InlandWater.attach(to: terrain, gameMap: gameState.gameMap)
             } else {
                 terrain.childNode(withName: "seaBasin", recursively: false)?.removeFromParentNode()
+                terrain.childNode(withName: "inlandWater", recursively: false)?.removeFromParentNode()
             }
         }
 

@@ -2,42 +2,43 @@
 //  EarthTiles.swift
 //  Feudalism
 //
-//  Tri vrste gole zemlje i podzemno tlo. Miješaju se po veličini i okretu.
+//  Obično tlo iz Textures/ground i podzemno tlo. Uzorak se ne slaže u rešetku.
 //
 
 import AppKit
 
 enum EarthTiles {
-    /// soil_1 Ground106, soil_2 Ground051, soil_3 Ground048.
-    private static let surfaceNames = [
-        "Ground106_1K-JPG_Color",
-        "Ground051_1K-JPG_Color",
-        "Ground048_1K-JPG_Color"
+    /// Core/Objects/Textures/ground — sve *_Color.jpg (npr. ground_Color).
+    private static let groundFolders: [String] = [
+        "Core/Objects/Textures/ground",
+        "Objects/Textures/ground",
+        "Textures/ground",
+        "Feudalism/Core/Objects/Textures/ground",
     ]
     /// underground_soil Ground039.
     private static let undergroundName = "Ground039_1K-JPG_Color"
-
-    private static let folders: [String?] = [
-        "Core/Objects/Textures/tlo/soil_1",
-        "Core/Objects/Textures/tlo/soil_2",
-        "Core/Objects/Textures/tlo/soil_3",
+    private static let undergroundFolders: [String?] = [
         "Core/Objects/Textures/tlo/underground_soil",
         "Core/Objects/Textures/tlo",
         "Textures/tlo",
-        "Feudalism/Core/Objects/Textures/tlo/soil_1",
-        "Feudalism/Core/Objects/Textures/tlo/soil_2",
-        "Feudalism/Core/Objects/Textures/tlo/soil_3",
         "Feudalism/Core/Objects/Textures/tlo/underground_soil",
-        nil
+        nil,
     ]
 
-    static let images: [CGImage] = surfaceNames.compactMap { load($0) }
-    static let heights: [CGImage] = [
-        "Ground106_1K-JPG_Displacement",
-        "Ground051_1K-JPG_Displacement",
-        "Ground048_1K-JPG_Displacement"
-    ].compactMap { load($0) }
-    static let underground: CGImage? = load(undergroundName)
+    private struct SurfaceAsset {
+        let colorStem: String
+        let displacementStem: String?
+    }
+
+    private static let surfaceAssets: [SurfaceAsset] = discoverGroundAssets()
+    private static let surfaceNames: [String] = surfaceAssets.map(\.colorStem)
+
+    static let images: [CGImage] = surfaceNames.compactMap { loadGround($0) }
+    static let heights: [CGImage] = surfaceAssets.compactMap { asset in
+        asset.displacementStem.flatMap { loadGround($0) }
+    }
+    static var tileCount: Int { max(1, images.count) }
+    static let underground: CGImage? = load(undergroundName, folders: undergroundFolders)
 
     private static let cacheLock = NSLock()
     private static var atlasCache: NSImage?
@@ -54,18 +55,19 @@ enum EarthTiles {
         _ = previewImage()
     }
 
-    /// Tri boje jedna uz drugu. Alfa je visina (displacement), za height blend.
+    /// Sve varijante jedna uz drugu. Alfa je visina (displacement), za height blend.
     private static func makeColorAtlas() -> NSImage? {
-        guard images.count == 3 else { return nil }
-        let tileW = images[0].width
-        let tileH = images[0].height
-        let w = tileW * 3
+        guard let first = images.first else { return nil }
+        let n = images.count
+        let tileW = first.width
+        let tileH = first.height
+        let w = tileW * n
         guard let ctx = CGContext(
             data: nil, width: w, height: tileH, bitsPerComponent: 8, bytesPerRow: w * 4,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
-        for i in 0..<3 {
+        for i in 0..<n {
             ctx.draw(images[i], in: CGRect(x: i * tileW, y: 0, width: tileW, height: tileH))
             if i < heights.count {
                 stampHeight(heights[i], into: ctx, x: i * tileW, tileW: tileW, tileH: tileH)
@@ -89,9 +91,25 @@ enum EarthTiles {
         return makeColorAtlas()
     }
 
-    /// Jedan teksel po ćeliji: koja zemlja prevladava. Shader je uzorkuje bilinearno.
+    /// Jedan teksel po ćeliji: koja varijanta tla prevladava. Susjedi ne smiju dobiti istu (kad imamo ≥2).
     static func splat(rows: Int, cols: Int, salt: Int = 1) -> NSImage? {
         guard rows > 0, cols > 0 else { return nil }
+        let variantCount = min(3, max(1, tileCount))
+        var pick = Array(repeating: 0, count: rows * cols)
+        for row in 0..<rows {
+            for col in 0..<cols {
+                let idx = row * cols + col
+                pick[idx] = cellVariant(row: row, col: col, salt: salt, variantCount: variantCount)
+                if variantCount > 1 {
+                    if col > 0, pick[idx] == pick[row * cols + (col - 1)] {
+                        pick[idx] = (pick[idx] + 1) % variantCount
+                    }
+                    if row > 0, pick[idx] == pick[(row - 1) * cols + col] {
+                        pick[idx] = (pick[idx] + 1) % variantCount
+                    }
+                }
+            }
+        }
         guard let ctx = CGContext(
             data: nil, width: cols, height: rows, bitsPerComponent: 8, bytesPerRow: cols * 4,
             space: CGColorSpaceCreateDeviceRGB(),
@@ -100,11 +118,7 @@ enum EarthTiles {
         let pixels = data.bindMemory(to: UInt8.self, capacity: rows * cols * 4)
         for row in 0..<rows {
             for col in 0..<cols {
-                var n = UInt32(truncatingIfNeeded: row) &* 374761393
-                n &+= UInt32(truncatingIfNeeded: col) &* 668265263
-                n &+= UInt32(truncatingIfNeeded: salt) &* 1440671
-                n = (n ^ (n >> 13)) &* 1274126177
-                let which = Int(n % 3)
+                let which = pick[row * cols + col]
                 let i = ((rows - 1 - row) * cols + col) * 4
                 pixels[i] = which == 0 ? 255 : 0
                 pixels[i + 1] = which == 1 ? 255 : 0
@@ -114,6 +128,14 @@ enum EarthTiles {
         }
         guard let cg = ctx.makeImage() else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: cols, height: rows))
+    }
+
+    private static func cellVariant(row: Int, col: Int, salt: Int, variantCount: Int) -> Int {
+        var n = UInt32(truncatingIfNeeded: row) &* 374761393
+        n &+= UInt32(truncatingIfNeeded: col) &* 668265263
+        n &+= UInt32(truncatingIfNeeded: salt) &* 1440671
+        n = (n ^ (n >> 13)) &* 1274126177
+        return Int(n % UInt32(max(1, variantCount)))
     }
 
     /// Podzemni pod, složen jednom. Ne računa se pri otvaranju scene.
@@ -164,7 +186,7 @@ enum EarthTiles {
 
     private static func stampHeight(_ height: CGImage, into ctx: CGContext, x: Int, tileW: Int, tileH: Int) {
         guard let data = ctx.data else { return }
-        let w = tileW * 3
+        let w = tileW * max(1, images.count)
         let pixels = data.bindMemory(to: UInt8.self, capacity: w * tileH * 4)
         guard let hctx = CGContext(
             data: nil, width: tileW, height: tileH, bitsPerComponent: 8, bytesPerRow: tileW * 4,
@@ -183,7 +205,56 @@ enum EarthTiles {
         }
     }
 
-    private static func load(_ name: String) -> CGImage? {
+    private static func discoverGroundAssets() -> [SurfaceAsset] {
+        guard let dir = resolveGroundDirectoryURL() else {
+            return [SurfaceAsset(colorStem: "ground_Color", displacementStem: nil)]
+        }
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else {
+            return [SurfaceAsset(colorStem: "ground_Color", displacementStem: nil)]
+        }
+        let colorFiles = files.filter { name in
+            let lower = name.lowercased()
+            guard lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") else { return false }
+            return lower.contains("_color") || lower == "ground_color.jpg"
+        }.sorted()
+        let stems = colorFiles.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
+        if stems.isEmpty {
+            return [SurfaceAsset(colorStem: "ground_Color", displacementStem: nil)]
+        }
+        return stems.prefix(3).map { stem in
+            let disp = displacementStem(forColorStem: stem, in: files)
+            return SurfaceAsset(colorStem: stem, displacementStem: disp)
+        }
+    }
+
+    private static func displacementStem(forColorStem stem: String, in files: [String]) -> String? {
+        let candidate = stem.replacingOccurrences(of: "_Color", with: "_Displacement")
+        let stems = Set(files.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent })
+        if stems.contains(candidate) { return candidate }
+        return nil
+    }
+
+    private static func resolveGroundDirectoryURL() -> URL? {
+        let bundle = Bundle.main
+        for sub in groundFolders {
+            if let url = bundle.url(forResource: "ground_Color", withExtension: "jpg", subdirectory: sub) {
+                return url.deletingLastPathComponent()
+            }
+        }
+        for sub in groundFolders {
+            if let root = bundle.resourceURL?.appendingPathComponent(sub),
+               FileManager.default.fileExists(atPath: root.path) {
+                return root
+            }
+        }
+        return nil
+    }
+
+    private static func loadGround(_ name: String) -> CGImage? {
+        load(name, folders: groundFolders.map { Optional($0) } + [nil])
+    }
+
+    private static func load(_ name: String, folders: [String?]) -> CGImage? {
         for folder in folders {
             let url = folder == nil
                 ? Bundle.main.url(forResource: name, withExtension: "jpg")
@@ -196,45 +267,35 @@ enum EarthTiles {
         return nil
     }
 
-    /// Puna zemlja. Ground048 (treća) je baza, najmanje oko pola. Ostale dvije su raspršene šumom, bez rešetke.
+    /// Puna zemlja. Svaki komad dobiva nasumičan pomak i okret, pa se uzorak ne ponavlja.
     static func paint(in ctx: CGContext, rows: Int, cols: Int, scale: Int, tiles: [CGImage]) {
         guard rows > 0, cols > 0 else { return }
         let width = cols * scale
         let height = rows * scale
         ctx.setFillColor(red: 0.42, green: 0.30, blue: 0.18, alpha: 1)
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        guard tiles.count >= 3, let data = ctx.data else { return }
-        let samples = tiles.prefix(3).map { ImageSample($0) }
+        guard !tiles.isEmpty, let data = ctx.data else { return }
+        let layerCount = min(tiles.count, 3)
+        let samples = tiles.prefix(layerCount).map { ImageSample($0) }
         let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
         for y in 0..<height {
             for x in 0..<width {
                 let gx = Float(x) / Float(scale)
                 let gy = Float(y) / Float(scale)
-                let nA = fbm(gx * 0.038, gy * 0.038)
-                let nB = fbm(gx * 0.026 + 8.4, gy * 0.026 + 3.1)
-                var w0 = smooth(0.57, 0.80, nA)
-                var w1 = smooth(0.60, 0.82, nB)
-                w0 = min(w0, 0.55)
-                w1 = min(w1, 0.55)
-                let extra = w0 + w1
-                if extra > 1.05 {
-                    w0 *= 1.05 / extra
-                    w1 *= 1.05 / extra
-                }
-                let w2: Float = 1
-                let sum = w0 + w1 + w2
-                let u0 = (gx * 0.22, gy * 0.22)
-                let u1 = (gx * 0.081, gy * 0.081)
-                let u2 = (gx * 0.029, gy * 0.029)
+                let col = min(cols - 1, max(0, Int(gx)))
+                let row = min(rows - 1, max(0, Int(gy)))
+                let variant = cellVariant(row: row, col: col, salt: 1, variantCount: layerCount)
                 var rgb = SIMD3<Float>(0, 0, 0)
-                let ws = [w0 / sum, w1 / sum, w2 / sum]
-                let angles: [Float] = [0.4, 1.7, 2.5]
-                for i in 0..<3 {
-                    let c0 = samples[i].sample(rot(u0.0, u0.1, angles[i]))
-                    let c1 = samples[i].sample(rot(u1.0, u1.1, angles[i] + 0.6))
-                    let c2 = samples[i].sample(rot(u2.0, u2.1, angles[i] + 1.2))
-                    let layered = c0 * 0.55 + c1 * 0.30 + c2 * 0.15
-                    rgb += layered * ws[i]
+                if layerCount == 1 {
+                    rgb = stochastic(samples[0], u: gx * 0.22, v: gy * 0.22)
+                } else {
+                    var total: Float = 0
+                    for i in 0..<layerCount {
+                        let weight: Float = i == variant ? 0.72 : 0.28 / Float(max(1, layerCount - 1))
+                        rgb += stochastic(samples[i], u: gx * 0.22, v: gy * 0.22) * weight
+                        total += weight
+                    }
+                    if total > 0 { rgb /= total }
                 }
                 let macro = fbm(gx * 0.012, gy * 0.012)
                 rgb *= 0.80 + macro * 0.34
@@ -245,6 +306,52 @@ enum EarthTiles {
                 pixels[i + 3] = 255
             }
         }
+    }
+
+    private static func stochastic(_ sample: ImageSample, u: Float, v: Float) -> SIMD3<Float> {
+        let skewedX = u + v * 0.5
+        let skewedY = v * 0.8660254
+        let cellX = floor(skewedX)
+        let cellY = floor(skewedY)
+        let fx = skewedX - cellX
+        let fy = skewedY - cellY
+        let v1: (Float, Float)
+        let v2: (Float, Float)
+        let v3: (Float, Float)
+        var w1: Float
+        var w2: Float
+        var w3: Float
+        if fx + fy < 1 {
+            v1 = (cellX, cellY)
+            v2 = (cellX + 1, cellY)
+            v3 = (cellX, cellY + 1)
+            w1 = 1 - fx - fy
+            w2 = fx
+            w3 = fy
+        } else {
+            v1 = (cellX + 1, cellY + 1)
+            v2 = (cellX + 1, cellY)
+            v3 = (cellX, cellY + 1)
+            w1 = fx + fy - 1
+            w2 = 1 - fy
+            w3 = 1 - fx
+        }
+        w1 = pow(max(w1, 0), 3)
+        w2 = pow(max(w2, 0), 3)
+        w3 = pow(max(w3, 0), 3)
+        let sum = max(w1 + w2 + w3, 0.0001)
+        let c1 = sampleAtVertex(sample, u: u, v: v, vertex: v1)
+        let c2 = sampleAtVertex(sample, u: u, v: v, vertex: v2)
+        let c3 = sampleAtVertex(sample, u: u, v: v, vertex: v3)
+        return (c1 * w1 + c2 * w2 + c3 * w3) / sum
+    }
+
+    private static func sampleAtVertex(_ sample: ImageSample, u: Float, v: Float, vertex: (Float, Float)) -> SIMD3<Float> {
+        let angle = hash(vertex.0, vertex.1) * Float.pi * 2
+        let turned = rot(u, v, angle)
+        let offsetU = hash(vertex.0 + 19.7, vertex.1 + 7.3)
+        let offsetV = hash(vertex.0 + 3.1, vertex.1 + 11.4)
+        return sample.sample((turned.0 + offsetU, turned.1 + offsetV))
     }
 
     private static func smooth(_ a: Float, _ b: Float, _ x: Float) -> Float {

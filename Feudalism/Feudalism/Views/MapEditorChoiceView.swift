@@ -152,6 +152,9 @@ struct MapEditorChoiceView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     sliderRow("Kopno", value: landMassBinding)
                     sliderRow("More", value: seaBinding)
+                    if params.hasSea {
+                        coastShapeRow
+                    }
 
                     Divider().background(Color.white.opacity(0.2))
 
@@ -160,7 +163,7 @@ struct MapEditorChoiceView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.45))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    sliderRow("Rijeke", value: $params.rivers)
+                    riverCountRow
                     sliderRow("Jezera", value: $params.lakes)
                     sliderRow("Močvare", value: $params.swamps)
                     sliderRow("Plodna zemlja", value: $params.fertile)
@@ -443,6 +446,57 @@ struct MapEditorChoiceView: View {
                 params.syncLandSeaFromSea()
             }
         )
+    }
+
+    /// Oblik obale samo kad more postoji. Zadano: Uvala.
+    private var coastShapeRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Oblik obale")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white.opacity(0.9))
+            HStack(spacing: 8) {
+                ForEach(CoastShape.allCases) { shape in
+                    Button {
+                        params.coastShape = shape
+                    } label: {
+                        Text(shape.displayName)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(params.coastShape == shape ? .black : .white.opacity(0.85))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(
+                                params.coastShape == shape ? Color.yellow : Color.white.opacity(0.12),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var riverCountRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Rijeke")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                Spacer()
+                Text("\(params.clampedRivers)")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            Slider(
+                value: Binding(
+                    get: { Double(params.clampedRivers) },
+                    set: { params.rivers = min(MapGenerationParams.maxRivers, max(0, Int($0.rounded()))) }
+                ),
+                in: 0...Double(MapGenerationParams.maxRivers),
+                step: 1
+            )
+            .tint(.yellow)
+        }
     }
 
     private func sectionLabel(_ title: String) -> some View {

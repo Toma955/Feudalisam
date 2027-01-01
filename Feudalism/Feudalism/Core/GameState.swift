@@ -1274,6 +1274,7 @@ final class GameState: ObservableObject {
     func stepMatch() {
         guard !isGamePaused, !isMapEditorMode, isLevelReady, !isShowingMainMenu else { return }
         tickProduction()
+        tickCombat()
         currentTurn += 1
         tickMatchLog()
         checkCampaignVictory()
@@ -2706,6 +2707,14 @@ extension GameState {
         objectWillChange.send()
     }
 
+    /// Stabla ne smiju u vodu — makni ih prije bojanja more/rijeka/jezero/močvara.
+    private func clearPlantTrees(at coordinate: MapCoordinate) {
+        let ids = gameMap.removePlantTrees(at: coordinate, publish: false)
+        guard !ids.isEmpty else { return }
+        for id in ids { buildingStates[id] = nil }
+        placementsVersion += 1
+    }
+
     func notePlacementsChanged() {
         placementsVersion += 1
         objectWillChange.send()
@@ -3537,6 +3546,7 @@ extension GameState {
                 guard gameMap.isValid(coord) else { continue }
                 if draft.containsRiverCell(row: r, col: c) {
                     painted.insert(coord)
+                    clearPlantTrees(at: coord)
                     gameMap.setSurface(at: coord, surface, publish: false)
                     gameMap.setDeposit(at: coord, nil)
                     // Rijeka / jezero / močvara: neprohodno za ljude i vojnike.
@@ -3611,6 +3621,7 @@ extension GameState {
                 guard gameMap.isValid(coord) else { continue }
                 coords.append(coord)
                 if draft.containsSeaCell(row: r, col: c) {
+                    clearPlantTrees(at: coord)
                     overwriteSurfaceAllowingSeaChange(at: coord, .more)
                     gameMap.setDeposit(at: coord, nil)
                 } else if let surface = gameMap.cell(row: r, col: c)?.povrsina,
@@ -3703,15 +3714,18 @@ extension GameState {
             gameMap.setSurface(at: coord, .zeljezo, publish: publish)
             gameMap.setDeposit(at: coord, .iron)
         case .rijeka:
+            clearPlantTrees(at: coord)
             gameMap.setSurface(at: coord, .voda, publish: false)
             gameMap.setDeposit(at: coord, nil)
             gameMap.setMovementIndex(at: coord, 0, publish: publish)
         case .jezero:
             // Isto kao voda vizualno; neprohodno kao rijeka i more.
+            clearPlantTrees(at: coord)
             gameMap.setSurface(at: coord, .voda, publish: false)
             gameMap.setDeposit(at: coord, nil)
             gameMap.setMovementIndex(at: coord, 0, publish: publish)
         case .more:
+            clearPlantTrees(at: coord)
             gameMap.setSurface(at: coord, .more, publish: publish)
             gameMap.setDeposit(at: coord, nil)
         case .pijesak:
@@ -3721,9 +3735,11 @@ extension GameState {
             gameMap.setSurface(at: coord, .tlo, publish: publish)
             gameMap.setDeposit(at: coord, nil)
         case .mocvara:
+            clearPlantTrees(at: coord)
             gameMap.setSurface(at: coord, .mocvara, publish: false)
             gameMap.setDeposit(at: coord, nil)
-            gameMap.setMovementIndex(at: coord, 0, publish: publish)
+            // Prolazna, ali spora (duckweed / mutna voda).
+            gameMap.setMovementIndex(at: coord, TerrainRules.swampIfPassableSpeedFactor, publish: publish)
         case .obrisi:
             gameMap.setDeposit(at: coord, nil)
             if let surface = gameMap.cell(row: coord.row, col: coord.col)?.povrsina,

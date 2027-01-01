@@ -343,6 +343,21 @@ final class RealmSeatRuntime {
         publish()
     }
 
+    /// Skida zdravlje živom kralju. Vraća preostali postotak, ili nil ako kralj nije živ.
+    @discardableResult
+    func damageKing(factionId: String, amount: Double) -> Double? {
+        lock.lock()
+        guard let i = _seats.firstIndex(where: { $0.id == factionId && $0.kingAlive }) else {
+            lock.unlock()
+            return nil
+        }
+        let next = max(0, _seats[i].kingHealthPercent - max(0, amount))
+        _seats[i].kingHealthPercent = next
+        lock.unlock()
+        publish()
+        return next
+    }
+
     /// Kralj je mrtav. Vraća sjedište koje treba izbaciti, jednom.
     func killKing(factionId: String) -> RealmSeat? {
         lock.lock()
