@@ -106,6 +106,8 @@ enum ObjectBehaviorRegistry {
             Fir.objectId,
             Cypress.objectId,
             Palm.objectId,
+            Reed.objectId,
+            Willow.objectId,
             SmallRock.objectId,
             MediumRock.objectId,
             LargeRock.objectId,
@@ -200,7 +202,7 @@ enum ObjectBehaviorRegistry {
             return .standard(healthLevels: 4, hpPerLevel: 8, isFlammable: true, fireDamagePerTick: 1, buildCost: .zero)
         case Spring.objectId:
             return .standard(healthLevels: 4, hpPerLevel: 8, isFlammable: false, fireDamagePerTick: 0, buildCost: .zero)
-        case Tree.objectId, Oak.objectId, Fir.objectId, Cypress.objectId, Palm.objectId:
+        case Tree.objectId, Oak.objectId, Fir.objectId, Cypress.objectId, Palm.objectId, Reed.objectId, Willow.objectId:
             return .standard(healthLevels: 4, hpPerLevel: 6, isFlammable: true, fireDamagePerTick: 2, buildCost: .zero)
         case SmallRock.objectId, MediumRock.objectId, LargeRock.objectId:
             return .standard(healthLevels: 6, hpPerLevel: 8, isFlammable: false, fireDamagePerTick: 0, buildCost: .zero)

@@ -407,16 +407,38 @@ final class GameState: ObservableObject {
             targets = list
         }
         // Bez publish po ćeliji — inače stotine tisuća SwiftUI updatea zaključaju Pokreni.
-        for coord in targets {
-            guard gameMap.isValid(coord), undergroundMap.isValid(coord) else { continue }
-            let surface = gameMap.cell(at: coord)?.povrsina ?? .tlo
-            let underSpring = springCells.contains(coord)
-            if let water = UndergroundTerrain.waterOccupation(surface: surface, underSpring: underSpring) {
-                // More: šuplje korito (visina 0 + vizualni dno/bokovi). Rijeka/izvor: i dalje puno na 10.
-                let fill: CGFloat = (water == .more) ? 0 : UndergroundTerrain.filledHeight
-                undergroundMap.setUndergroundFill(at: coord, surface: water, fillHeight: fill, publish: false)
-            } else if let current = undergroundMap.cell(at: coord)?.povrsina, current == .more || current == .voda {
-                undergroundMap.setUndergroundFill(at: coord, surface: .tlo, publish: false)
+        undergroundMap.mutateCells { cells in
+            undergroundMap.mutateVertexHeights { heights in
+                for coord in targets {
+                    guard gameMap.isValid(coord), undergroundMap.isValid(coord) else { continue }
+                    let surface = gameMap.cell(at: coord)?.povrsina ?? .tlo
+                    let underSpring = springCells.contains(coord)
+                    let fillSurface: PovrsinaType?
+                    let fillHeight: CGFloat
+                    if let water = UndergroundTerrain.waterOccupation(surface: surface, underSpring: underSpring) {
+                        // More: šuplje korito (visina 0 + vizualni dno/bokovi). Rijeka/izvor: i dalje puno na 10.
+                        fillSurface = water
+                        fillHeight = (water == .more) ? 0 : UndergroundTerrain.filledHeight
+                    } else if let current = cells[coord.cellId]?.povrsina, current == .more || current == .voda {
+                        fillSurface = .tlo
+                        fillHeight = UndergroundTerrain.filledHeight
+                    } else {
+                        continue
+                    }
+                    guard var cell = cells[coord.cellId], let fillSurface else { continue }
+                    let h = TerrainHeight.clamp(fillHeight)
+                    cell.applySurface(fillSurface)
+                    cell.height = h
+                    cells[coord.cellId] = cell
+                    for dr in 0...1 {
+                        for dc in 0...1 {
+                            let vr = coord.row + dr
+                            let vc = coord.col + dc
+                            guard undergroundMap.isValidVertex(vertexRow: vr, vertexCol: vc) else { continue }
+                            heights["\(vr)_\(vc)"] = h
+                        }
+                    }
+                }
             }
         }
         // Verziju diže pozivatelj (paintPad / bumpEditorCellsVersion) — ne ovdje.
@@ -2707,7 +2729,7 @@ extension GameState {
         objectWillChange.send()
     }
 
-    /// Stabla ne smiju u vodu — makni ih prije bojanja more/rijeka/jezero/močvara.
+    /// Makni biljke koje više ne stoje na svom staništu nakon bojanja terena.
     private func clearPlantTrees(at coordinate: MapCoordinate) {
         let ids = gameMap.removePlantTrees(at: coordinate, publish: false)
         guard !ids.isEmpty else { return }
@@ -3285,6 +3307,7 @@ extension GameState {
         let coords = brushCoordinates(centerRow: centerRow, centerCol: centerCol, brushOption: brushOption)
         for coord in coords {
             gameMap.setSurface(at: coord, surface)
+            clearPlantTrees(at: coord)
         }
         syncUndergroundWaterOccupation(at: coords)
         bumpEditorCellsVersion()
@@ -3498,17 +3521,7 @@ extension GameState {
     /// Nova linija vode (rijeka / jezero / močvara) od (row0,col0) do (row1,col1).
     func beginRiverPathDraft(pad: PadBrush, row0: Int, col0: Int, row1: Int, col1: Int) {
         guard canEditSurfaceTerrain, pad.usesWaterPathDraft else { return }
-        var r0 = CGFloat(row0) + 0.5
-        var c0 = CGFloat(col0) + 0.5
-        var r1 = CGFloat(row1) + 0.5
-        var c1 = CGFloat(col1) + 0.5
-        if hypot(r1 - r0, c1 - c0) < 1.2 {
-            // Jedan klik / premali povlak — kratka linija (jezero/močvara malo šire).
-            r1 = r0
-            c1 = c0 + (pad == .rijeka ? 4 : 3)
-        }
-        var draft = RiverPathDraft.fromEndpoints(pad: pad, row0: r0, col0: c0, row1: r1, col1: c1)
-        draft.clamp()
+        let draft = RiverPathDraft.fromDrag(pad: pad, row0: row0, col0: col0, row1: row1, col1: col1)
         mapEditorState?.riverPathDraft = draft
         applyRiverPathDraft(publish: true)
         clearTerrainPaintPreview()
@@ -3519,50 +3532,51 @@ extension GameState {
         draft.clamp()
         editor.riverPathDraft = draft
         let surface = draft.paintedSurface
-        // Makni staro obojano područje ovog nacrta.
+        let previous = editor.riverPathPaintedCells
+        let painted = draft.paintedCells(rows: gameMap.rows, cols: gameMap.cols)
         var touched: [MapCoordinate] = []
-        for coord in editor.riverPathPaintedCells {
-            if gameMap.cell(row: coord.row, col: coord.col)?.povrsina == surface {
-                gameMap.setSurface(at: coord, .tlo, publish: false)
+        touched.reserveCapacity(previous.count + painted.count)
+
+        // Jedan upis ćelija: na 200×200 svaki `cells[id] =` kopira cijeli rječnik i šalje @Published.
+        gameMap.mutateCells { cells in
+            for coord in previous where !painted.contains(coord) {
+                guard var cell = cells[coord.cellId], cell.povrsina == surface else { continue }
+                if cell.povrsina == .more { continue }
+                cell.applySurface(.tlo)
+                cells[coord.cellId] = cell
+                touched.append(coord)
+            }
+            let movement = draft.paintedMovementIndex
+            for coord in painted {
+                guard var cell = cells[coord.cellId] else { continue }
+                if cell.povrsina == .more, surface != .more { continue }
+                cell.applySurface(surface)
+                cell.resource = nil
+                cell.movementIndex = max(0, movement)
+                cell.walkable = cell.movementIndex > 0
+                cells[coord.cellId] = cell
                 touched.append(coord)
             }
         }
-        let center = draft.sampledCenterline()
-        guard !center.isEmpty else {
-            editor.riverPathPaintedCells = []
-            syncUndergroundWaterOccupation(at: touched)
-            if publish { bumpEditorCellsVersion() }
-            return
-        }
-        let padRadius = Int(ceil(draft.halfWidth)) + 1
-        let minR = max(0, Int(floor(center.map(\.row).min()!)) - padRadius)
-        let maxR = min(gameMap.rows - 1, Int(ceil(center.map(\.row).max()!)) + padRadius)
-        let minC = max(0, Int(floor(center.map(\.col).min()!)) - padRadius)
-        let maxC = min(gameMap.cols - 1, Int(ceil(center.map(\.col).max()!)) + padRadius)
-        var painted: Set<MapCoordinate> = []
-        for r in minR...maxR {
-            for c in minC...maxC {
-                let coord = MapCoordinate(row: r, col: c)
-                guard gameMap.isValid(coord) else { continue }
-                if draft.containsRiverCell(row: r, col: c) {
-                    painted.insert(coord)
-                    clearPlantTrees(at: coord)
-                    gameMap.setSurface(at: coord, surface, publish: false)
-                    gameMap.setDeposit(at: coord, nil)
-                    // Rijeka / jezero / močvara: neprohodno za ljude i vojnike.
-                    gameMap.setMovementIndex(at: coord, draft.paintedMovementIndex, publish: false)
-                    touched.append(coord)
-                }
-            }
+        let removedTrees = gameMap.removePlantTrees(at: painted, publish: false)
+        if !removedTrees.isEmpty {
+            for id in removedTrees { buildingStates[id] = nil }
+            placementsVersion += 1
         }
         editor.riverPathPaintedCells = painted
         syncUndergroundWaterOccupation(at: touched)
-        if publish { bumpEditorCellsVersion() }
+        // Dok traje nacrt, teren i InlandWater se ne dižu — overlay crta liniju.
+        // Cijeli mesh 200×200 + voda ide tek na Gotovo.
+        if publish, editor.riverPathDraft == nil {
+            bumpEditorCellsVersion()
+        }
     }
 
     func setRiverPathCurve(_ curve: CGFloat) {
         guard var draft = mapEditorState?.riverPathDraft else { return }
-        draft.curve = curve
+        let next = min(1, max(0, curve))
+        guard abs(draft.curve - next) > 0.0005 else { return }
+        draft.curve = next
         draft.clamp()
         mapEditorState?.riverPathDraft = draft
         applyRiverPathDraft()
@@ -3570,7 +3584,9 @@ extension GameState {
 
     func setRiverPathWidth(_ halfWidth: CGFloat) {
         guard var draft = mapEditorState?.riverPathDraft else { return }
-        draft.halfWidth = halfWidth
+        let next = min(6, max(0.35, halfWidth))
+        guard abs(draft.halfWidth - next) > 0.0005 else { return }
+        draft.halfWidth = next
         draft.clamp()
         mapEditorState?.riverPathDraft = draft
         applyRiverPathDraft()
@@ -3586,7 +3602,7 @@ extension GameState {
 
     func finishRiverPathDraft() {
         if mapEditorState?.riverPathDraft != nil {
-            applyRiverPathDraft(publish: true)
+            applyRiverPathDraft(publish: false)
         }
         mapEditorState?.clearRiverPathDraft()
         bumpEditorCellsVersion()
@@ -3621,14 +3637,15 @@ extension GameState {
                 guard gameMap.isValid(coord) else { continue }
                 coords.append(coord)
                 if draft.containsSeaCell(row: r, col: c) {
-                    clearPlantTrees(at: coord)
                     overwriteSurfaceAllowingSeaChange(at: coord, .more)
                     gameMap.setDeposit(at: coord, nil)
+                    clearPlantTrees(at: coord)
                 } else if let surface = gameMap.cell(row: r, col: c)?.povrsina,
                           surface == .more || surface == .obala {
                     // Izvan plavog oblika: makni more/staru obalu, ne forsiraj plažu.
                     overwriteSurfaceAllowingSeaChange(at: coord, .tlo)
                     gameMap.setDeposit(at: coord, nil)
+                    clearPlantTrees(at: coord)
                 }
             }
         }
@@ -3693,6 +3710,7 @@ extension GameState {
         let coords = cellsInRectangle(row0: row0, col0: col0, row1: row1, col1: col1)
         for coord in coords {
             gameMap.setSurface(at: coord, surface, publish: false)
+            clearPlantTrees(at: coord)
         }
         syncUndergroundWaterOccupation(at: coords)
         clearTerrainPaintPreview()
@@ -3714,18 +3732,15 @@ extension GameState {
             gameMap.setSurface(at: coord, .zeljezo, publish: publish)
             gameMap.setDeposit(at: coord, .iron)
         case .rijeka:
-            clearPlantTrees(at: coord)
             gameMap.setSurface(at: coord, .voda, publish: false)
             gameMap.setDeposit(at: coord, nil)
             gameMap.setMovementIndex(at: coord, 0, publish: publish)
         case .jezero:
             // Isto kao voda vizualno; neprohodno kao rijeka i more.
-            clearPlantTrees(at: coord)
             gameMap.setSurface(at: coord, .voda, publish: false)
             gameMap.setDeposit(at: coord, nil)
             gameMap.setMovementIndex(at: coord, 0, publish: publish)
         case .more:
-            clearPlantTrees(at: coord)
             gameMap.setSurface(at: coord, .more, publish: publish)
             gameMap.setDeposit(at: coord, nil)
         case .pijesak:
@@ -3735,7 +3750,6 @@ extension GameState {
             gameMap.setSurface(at: coord, .tlo, publish: publish)
             gameMap.setDeposit(at: coord, nil)
         case .mocvara:
-            clearPlantTrees(at: coord)
             gameMap.setSurface(at: coord, .mocvara, publish: false)
             gameMap.setDeposit(at: coord, nil)
             // Prolazna, ali spora (duckweed / mutna voda).
@@ -3747,6 +3761,7 @@ extension GameState {
                 gameMap.setSurface(at: coord, .tlo, publish: publish)
             }
         }
+        clearPlantTrees(at: coord)
     }
 
     /// Četkica dubine mora na jednoj ćeliji / području.

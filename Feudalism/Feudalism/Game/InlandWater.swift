@@ -572,7 +572,12 @@ enum InlandWater {
         var swampWallVerts: [SCNVector3] = []
         var swampWallUV: [CGPoint] = []
         var swampWallIdx: [Int32] = []
+        /// Močvara na rubu mape: zelena ispuna vode u koritu, ne zemljani zid.
+        var swampEdgeFillVerts: [SCNVector3] = []
+        var swampEdgeFillUV: [CGPoint] = []
+        var swampEdgeFillIdx: [Int32] = []
         /// Rub mape: zemlja od ruba vode do dna podzemlja, kao bokovi kopna.
+        /// Močvara ostavlja korito otvoreno; zemlja ide samo ispod dna korita.
         var edgeWallVerts: [SCNVector3] = []
         var edgeWallNormals: [SCNVector3] = []
         var edgeWallUV: [CGPoint] = []
@@ -693,6 +698,37 @@ enum InlandWater {
                     // +Z prema gore (isti smjer kao SeaBasin). Inače back-face cull sakrije površinu.
                     intoIdx.append(contentsOf: [a, b, c, a, c, d])
                 }
+            }
+        }
+
+        /// Močvara na rubu mape: zelena voda od površine do dna korita.
+        func addSwampEdgeWaterFill(
+            x0: CGFloat, y0: CGFloat, x1: CGFloat, y1: CGFloat,
+            surfaceH: CGFloat, bedH: CGFloat
+        ) {
+            let topZ = surfaceH - 0.04
+            let botZ = bedH + 0.05
+            let len = hypot(x1 - x0, y1 - y0)
+            guard len > 0.01, topZ > botZ else { return }
+            let segs = max(1, Int(ceil(Double(len / max(step, 1)))))
+            for iu in 0..<segs {
+                let u0 = CGFloat(iu) / CGFloat(segs)
+                let u1 = CGFloat(iu + 1) / CGFloat(segs)
+                func corner(_ u: CGFloat, _ v: CGFloat) -> (SCNVector3, CGPoint) {
+                    let x = x0 + (x1 - x0) * u
+                    let y = y0 + (y1 - y0) * u
+                    let h = botZ + (topZ - botZ) * v
+                    return (SCNVector3(x, y, h), CGPoint(x: u * len / 4, y: v))
+                }
+                let (p00, uv00) = corner(u0, 0)
+                let (p10, uv10) = corner(u1, 0)
+                let (p11, uv11) = corner(u1, 1)
+                let (p01, uv01) = corner(u0, 1)
+                let b = Int32(swampEdgeFillVerts.count)
+                swampEdgeFillVerts.append(contentsOf: [p00, p10, p11, p01])
+                swampEdgeFillUV.append(contentsOf: [uv00, uv10, uv11, uv01])
+                swampEdgeFillIdx.append(contentsOf: [b, b + 1, b + 2, b, b + 2, b + 3])
+                swampEdgeFillIdx.append(contentsOf: [b, b + 3, b + 2, b, b + 2, b + 1])
             }
         }
 
@@ -881,6 +917,28 @@ enum InlandWater {
             ) {
                 let offMap = !gameMap.isValid(MapCoordinate(row: neighborRow, col: neighborCol))
                 if offMap {
+                    // Močvara: presjek korita — muljeviti rub, zelena voda, dno. Zemlja tek ispod korita.
+                    if kind == .swamp {
+                        addFillWall(
+                            x0: xA, y0: yA, x1: xB, y1: yB, topH: landH,
+                            intoVerts: &wallV, intoUV: &wallU, intoIdx: &wallI, bothSides: true,
+                            botH: surfaceH, botH1: surfaceH
+                        )
+                        addSwampEdgeWaterFill(
+                            x0: xA, y0: yA, x1: xB, y1: yB,
+                            surfaceH: surfaceH, bedH: surfaceH - basinDepth
+                        )
+                        addFillWall(
+                            x0: xA, y0: yA, x1: xB, y1: yB, topH: surfaceH,
+                            intoVerts: &wallV, intoUV: &wallU, intoIdx: &wallI, bothSides: true,
+                            botH: surfaceH - basinDepth, botH1: surfaceH - basinDepth
+                        )
+                        addEarthEdgeWall(
+                            x0: xA, y0: yA, x1: xB, y1: yB,
+                            topH: surfaceH - basinDepth, botH: edgeBot, outward: outward
+                        )
+                        return
+                    }
                     addEarthEdgeWall(
                         x0: xA, y0: yA, x1: xB, y1: yB,
                         topH: landH, botH: edgeBot, outward: outward
@@ -1089,6 +1147,25 @@ enum InlandWater {
                     color: NSColor(calibratedRed: 0.26, green: 0.30, blue: 0.24, alpha: 1))
         addWallNode(name: "inlandSwampWalls", verts: swampWallVerts, uvs: swampWallUV, idxs: swampWallIdx,
                     color: NSColor(calibratedRed: 0.20, green: 0.24, blue: 0.14, alpha: 1))
+        if !swampEdgeFillIdx.isEmpty {
+            let geo = makeGeo(
+                vertices: swampEdgeFillVerts, uvs: swampEdgeFillUV, indices: swampEdgeFillIdx,
+                upward: false
+            )
+            let mat = SCNMaterial()
+            mat.lightingModel = .constant
+            // Ista zelena kao plitka močvarna voda u shaderu.
+            mat.diffuse.contents = NSColor(calibratedRed: 0.18, green: 0.40, blue: 0.12, alpha: 1)
+            mat.isDoubleSided = true
+            mat.writesToDepthBuffer = false
+            mat.readsFromDepthBuffer = true
+            geo.materials = [mat]
+            let n = SCNNode(geometry: geo)
+            n.name = "inlandSwampMapEdgeFill"
+            n.renderingOrder = 42
+            n.castsShadow = false
+            root.addChildNode(n)
+        }
         if !edgeWallIdx.isEmpty {
             let geo = makeGeo(
                 vertices: edgeWallVerts, uvs: edgeWallUV, indices: edgeWallIdx,

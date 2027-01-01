@@ -162,6 +162,8 @@ extension ObjectCategory {
                 Fir.gameObject,
                 Cypress.gameObject,
                 Palm.gameObject,
+                Reed.gameObject,
+                Willow.gameObject,
                 OrnamentalTree.gameObject,
                 Flag.gameObject,
                 Torch.gameObject,

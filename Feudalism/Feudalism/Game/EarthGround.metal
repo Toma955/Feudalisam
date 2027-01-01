@@ -6,6 +6,7 @@ using namespace metal;
 // pa se ista slika ne slaže u rešetku. Isto vrijedi za gornju plohu i okomite bokove kopna.
 // Pokrov 3×3 unutar ćelije miješa travu (trava i plodna) i obalu rijeke/mora. Ćelija ostaje jedinica gradnje.
 // Pijesak je blago valovit. Kamen i željezna ruda koriste postojeće slike stijene i hrđe, ne ravne ploče.
+// Trava ima duže nagnute vlati. Kamen i ruda imaju jači reljef na vrhu i na vidljivom boku.
 
 struct EarthUniforms {
     float2 origin;
@@ -140,18 +141,25 @@ static float3 grassShade(float salt, float along) {
     return mix(body, tip, smoothstep(0.45, 1.0, along));
 }
 
-/// Trava na zelenoj plohi: guste vlati, tamnije pri tlu, svjetlije prema vrhu.
-static float3 grassCover(float2 xz) {
-    const float cell = 0.12;
-    const int reach = 2;
+struct GrassSample {
+    float3 color;
+    float2 slope;
+};
+
+/// Trava na zelenoj plohi: duže nagnute vlati, greben i sjena uz rub da vlat čita kao 3D.
+static GrassSample grassCover(float2 xz) {
+    const float cell = 0.11;
+    const int reach = 3;
     float2 origin = floor(xz / cell);
     float clump = earthFbm(xz * 0.55);
     float micro = grassHash(floor(xz * 41.0));
     float3 ground = mix(float3(0.12, 0.26, 0.08), float3(0.22, 0.40, 0.13), micro);
     ground = mix(ground, float3(0.18, 0.36, 0.11), clump);
+    ground *= mix(0.72, 1.0, clump);
 
     float best = 0.0;
     float3 blade = ground;
+    float2 slope = float2(0.0);
     float aa = max(fwidth(xz.x), fwidth(xz.y));
 
     for (int j = -reach; j <= reach; ++j) {
@@ -162,35 +170,43 @@ static float3 grassCover(float2 xz) {
                 float2 jitter = float2(grassHash(cellId + float(which) * 3.0), grassHash(cellId + float2(4.2, float(which))));
                 float2 base = (cellId + jitter) * cell;
                 float ang = grassHash(float2(salt, 1.7)) * 6.2831853;
-                float bend = (grassHash(float2(salt, 4.4)) - 0.5) * 0.55;
+                float bend = (grassHash(float2(salt, 4.4)) - 0.5) * 1.15;
                 float2 dir = float2(cos(ang), sin(ang));
                 float2 perp = float2(-dir.y, dir.x);
-                float len = mix(which == 0 ? 0.11 : 0.07, which == 0 ? 0.22 : 0.14, grassHash(float2(salt, 6.2)));
-                float width = mix(0.022, 0.042, grassHash(float2(salt, 9.4)));
+                float len = mix(which == 0 ? 0.18 : 0.12, which == 0 ? 0.36 : 0.24, grassHash(float2(salt, 6.2)));
+                float width = mix(0.016, 0.034, grassHash(float2(salt, 9.4)));
 
                 float2 rel = xz - base;
                 float along0 = dot(rel, dir);
                 float t0 = along0 / len;
                 float2 bent = rel - perp * bend * t0 * t0 * len;
                 float along = dot(bent, dir);
-                float side = abs(dot(bent, perp));
+                float signedSide = dot(bent, perp);
+                float side = abs(signedSide);
                 float t = along / len;
                 if (t < -0.02 || t > 1.02) { continue; }
 
                 float taper = 1.0 - smoothstep(0.0, 1.0, saturate(t));
                 taper = taper * taper;
                 float halfW = width * max(taper, 0.04);
-                float cover = 1.0 - smoothstep(0.0, aa * 1.25 + 0.0015, side - halfW);
+                float cover = 1.0 - smoothstep(0.0, aa * 1.15 + 0.0012, side - halfW);
                 if (cover <= best) { continue; }
                 best = cover;
-                blade = grassShade(salt, saturate(t));
+                float ridge = 1.0 - saturate(side / max(halfW, 1e-4));
+                float volume = mix(0.52, 1.26, ridge * ridge);
+                float leanShade = mix(0.82, 1.12, saturate(0.5 + signedSide * 10.0));
+                blade = grassShade(salt, saturate(t)) * volume * leanShade;
+                blade *= mix(0.78, 1.16, saturate(t) * ridge);
+                slope = perp * signedSide * 16.0 + dir * (saturate(t) - 0.28) * 1.35;
             }
         }
     }
-    float3 covered = mix(ground, blade, best);
-    // Tamnije podnožje i svjetliji vrh daju travi volumen, ne ravnu zelenu plohu.
-    covered *= mix(0.78, 1.10, best);
-    return covered;
+    GrassSample sample;
+    sample.color = mix(ground, blade, best);
+    // Tamnije podnožje, svjetliji vrh i sjena između vlati daju travi volumen.
+    sample.color *= mix(0.64, 1.18, best);
+    sample.slope = slope * best;
+    return sample;
 }
 
 static float3 sampleRepeat(texture2d<float> tex, float2 uv) {
@@ -295,16 +311,49 @@ static float3 sandDune(float2 xz) {
     return sand;
 }
 
+/// Grbava gromada: visoko u sredini, nisko na spoju. Daje kamenu volumen, ne ravnu ploču.
+static float rockLumpHeight(float2 xz) {
+    const float cell = 0.38;
+    float2 g = xz / cell;
+    float2 origin = floor(g);
+    float best = 8.0;
+    float peak = 0.35;
+    for (int j = -1; j <= 1; ++j) {
+        for (int i = -1; i <= 1; ++i) {
+            float2 id = origin + float2(i, j);
+            float2 jitter = earthHash2(id);
+            float2 center = id + 0.14 + jitter * 0.72;
+            float d = length(g - center);
+            if (d < best) {
+                best = d;
+                peak = 0.32 + earthHash(id + float2(5.1, 2.7)) * 0.68;
+            }
+        }
+    }
+    float dome = saturate(1.0 - best * 1.22);
+    dome = dome * dome * (3.0 - 2.0 * dome);
+    return peak * dome;
+}
+
+static float rockHeightField(texture2d<float> rockHeight, float2 xz, float scale) {
+    float texH = stochasticGray(rockHeight, xz * scale);
+    float lump = rockLumpHeight(xz);
+    float grain = earthFbm(xz * 4.6);
+    return saturate(texH * 0.48 + lump * 0.40 + grain * 0.12);
+}
+
 static float3 stoneRock(texture2d<float> rock, texture2d<float> rockHeight, float2 xz) {
     float3 color = stochasticTex(rock, xz * 0.42);
-    float height = stochasticGray(rockHeight, xz * 0.42);
-    float hx = stochasticGray(rockHeight, (xz + float2(0.028, 0.0)) * 0.42);
-    float hz = stochasticGray(rockHeight, (xz + float2(0.0, 0.028)) * 0.42);
-    float bump = saturate(0.50 + (height - hx) * 7.4 + (height - hz) * 6.2);
-    float crack = smoothstep(0.42, 0.18, height);
-    color *= mix(0.52, 1.30, height);
-    color *= mix(0.70, 1.18, bump);
-    color = mix(color, float3(0.28, 0.27, 0.25), crack * 0.28);
+    float height = rockHeightField(rockHeight, xz, 0.42);
+    float hx = rockHeightField(rockHeight, xz + float2(0.024, 0.0), 0.42);
+    float hz = rockHeightField(rockHeight, xz + float2(0.0, 0.024), 0.42);
+    float bump = saturate(0.50 + (height - hx) * 14.5 + (height - hz) * 12.8);
+    float crack = smoothstep(0.46, 0.14, height);
+    float ridge = smoothstep(0.42, 0.86, height);
+    color *= mix(0.34, 1.48, height);
+    color *= mix(0.52, 1.32, bump);
+    color *= mix(0.78, 1.10, ridge);
+    color = mix(color, float3(0.28, 0.27, 0.25), crack * 0.36);
     color = mix(color, float3(0.34, 0.33, 0.31), 0.10);
     return color;
 }
@@ -312,15 +361,27 @@ static float3 stoneRock(texture2d<float> rock, texture2d<float> rockHeight, floa
 static float3 ironOre(texture2d<float> rock, texture2d<float> rockHeight, texture2d<float> rust, float2 xz) {
     float3 stone = stochasticTex(rock, xz * 0.48);
     float3 rustC = stochasticTex(rust, xz * 0.37);
-    float height = stochasticGray(rockHeight, xz * 0.48);
-    float hx = stochasticGray(rockHeight, (xz + float2(0.03, 0.0)) * 0.48);
-    float hz = stochasticGray(rockHeight, (xz + float2(0.0, 0.03)) * 0.48);
-    float bump = saturate(0.50 + (height - hx) * 6.8 + (height - hz) * 5.6);
+    float height = rockHeightField(rockHeight, xz, 0.48);
+    float hx = rockHeightField(rockHeight, xz + float2(0.024, 0.0), 0.48);
+    float hz = rockHeightField(rockHeight, xz + float2(0.0, 0.024), 0.48);
+    float bump = saturate(0.50 + (height - hx) * 13.6 + (height - hz) * 12.0);
+    float ridge = smoothstep(0.40, 0.84, height);
     float3 ore = mix(stone * float3(0.58, 0.46, 0.40), rustC, 0.58);
     ore = mix(ore, float3(0.28, 0.10, 0.08), saturate(rustC.r - rustC.g) * 0.35);
-    ore *= mix(0.55, 1.24, height);
-    ore *= mix(0.74, 1.16, bump);
+    ore *= mix(0.36, 1.42, height);
+    ore *= mix(0.54, 1.30, bump);
+    ore *= mix(0.80, 1.12, ridge);
     return ore;
+}
+
+static float3 reliefOnTop(float3 baseN, float h0, float hx, float hz, float strength) {
+    return normalize(float3(baseN.x + (h0 - hx) * strength, baseN.y, baseN.z + (h0 - hz) * strength));
+}
+
+static float3 reliefOnSide(float3 baseN, float3 localNormal, float h0, float ha, float hb, float strength) {
+    float3 tangent = abs(localNormal.x) >= abs(localNormal.y) ? float3(0.0, 0.0, -1.0) : float3(1.0, 0.0, 0.0);
+    float3 up = float3(0.0, 1.0, 0.0);
+    return normalize(baseN + tangent * (h0 - ha) * strength + up * (h0 - hb) * strength);
 }
 
 fragment float4 feudalismEarthFragment(EarthVertexOut in [[stage_in]],
@@ -396,14 +457,12 @@ fragment float4 feudalismEarthFragment(EarthVertexOut in [[stage_in]],
     float seaBank = saturate(coverW.b) * (1.0 - mineralCover);
     float3 n = normalize(in.worldNormal);
     if (grassW > 0.002) {
-        rgb = mix(rgb, grassCover(mapXZ), grassW);
-        if (!side) {
-            float g0 = earthFbm(mapXZ * 7.5);
-            float gx = earthFbm((mapXZ + float2(0.05, 0.0)) * 7.5);
-            float gz = earthFbm((mapXZ + float2(0.0, 0.05)) * 7.5);
-            float3 grassN = normalize(float3((g0 - gx) * 2.8, 1.0, (g0 - gz) * 2.8));
-            n = normalize(mix(n, grassN, grassW * 0.55));
-        }
+        // 3D vlati stoje iznad plohe. Ovdje ostaje tamno tlo između njih, ne naslikane crte.
+        float micro = grassHash(floor(mapXZ * 28.0));
+        float clump = earthFbm(mapXZ * 0.7);
+        float3 ground = mix(float3(0.07, 0.16, 0.05), float3(0.14, 0.28, 0.08), micro);
+        ground = mix(ground, float3(0.10, 0.22, 0.06), clump);
+        rgb = mix(rgb, ground, grassW);
     }
     float3 wetBank = rgb * float3(0.70, 0.76, 0.62) + float3(0.05, 0.06, 0.04);
     rgb = mix(rgb, wetBank, riverBank * (side ? 0.55 : 0.82));
@@ -423,22 +482,32 @@ fragment float4 feudalismEarthFragment(EarthVertexOut in [[stage_in]],
     }
     if (stoneW > 0.002) {
         rgb = mix(rgb, stoneRock(rock, rockHeight, surfaceXZ), stoneW);
+        float h0 = rockHeightField(rockHeight, surfaceXZ, 0.42);
         if (!side) {
-            float h0 = stochasticGray(rockHeight, mapXZ * 0.42);
-            float hx = stochasticGray(rockHeight, (mapXZ + float2(0.04, 0.0)) * 0.42);
-            float hz = stochasticGray(rockHeight, (mapXZ + float2(0.0, 0.04)) * 0.42);
-            float3 rockN = normalize(float3((h0 - hx) * 3.2, 1.0, (h0 - hz) * 3.2));
-            n = normalize(mix(n, rockN, stoneW * 0.70));
+            float hx = rockHeightField(rockHeight, surfaceXZ + float2(0.03, 0.0), 0.42);
+            float hz = rockHeightField(rockHeight, surfaceXZ + float2(0.0, 0.03), 0.42);
+            float3 rockN = reliefOnTop(n, h0, hx, hz, 8.4);
+            n = normalize(mix(n, rockN, stoneW * 0.90));
+        } else {
+            float ha = rockHeightField(rockHeight, surfaceXZ + float2(0.03, 0.0), 0.42);
+            float hb = rockHeightField(rockHeight, surfaceXZ + float2(0.0, 0.03), 0.42);
+            float3 rockN = reliefOnSide(n, in.localNormal, h0, ha, hb, 7.2);
+            n = normalize(mix(n, rockN, stoneW * 0.86));
         }
     }
     if (ironW > 0.002) {
         rgb = mix(rgb, ironOre(rock, rockHeight, rust, surfaceXZ), ironW);
+        float h0 = rockHeightField(rockHeight, surfaceXZ, 0.48);
         if (!side) {
-            float h0 = stochasticGray(rockHeight, mapXZ * 0.48);
-            float hx = stochasticGray(rockHeight, (mapXZ + float2(0.04, 0.0)) * 0.48);
-            float hz = stochasticGray(rockHeight, (mapXZ + float2(0.0, 0.04)) * 0.48);
-            float3 oreN = normalize(float3((h0 - hx) * 3.0, 1.0, (h0 - hz) * 3.0));
-            n = normalize(mix(n, oreN, ironW * 0.68));
+            float hx = rockHeightField(rockHeight, surfaceXZ + float2(0.03, 0.0), 0.48);
+            float hz = rockHeightField(rockHeight, surfaceXZ + float2(0.0, 0.03), 0.48);
+            float3 oreN = reliefOnTop(n, h0, hx, hz, 8.0);
+            n = normalize(mix(n, oreN, ironW * 0.88));
+        } else {
+            float ha = rockHeightField(rockHeight, surfaceXZ + float2(0.03, 0.0), 0.48);
+            float hb = rockHeightField(rockHeight, surfaceXZ + float2(0.0, 0.03), 0.48);
+            float3 oreN = reliefOnSide(n, in.localNormal, h0, ha, hb, 6.8);
+            n = normalize(mix(n, oreN, ironW * 0.84));
         }
     }
 

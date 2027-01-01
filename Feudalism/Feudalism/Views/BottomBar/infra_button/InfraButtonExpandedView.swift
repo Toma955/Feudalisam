@@ -106,6 +106,8 @@ private struct InfraSubmenuExpandedView: View {
                 CategoryExpandedItem(assetName: "fir", systemName: "triangle.fill", labelKey: "plant_fir", action: { onSelect(Fir.objectId) }, customIcon: AnyView(FirIcon(size: 36))),
                 CategoryExpandedItem(assetName: "cypress", systemName: "leaf.fill", labelKey: "plant_cypress", action: { onSelect(Cypress.objectId) }, customIcon: AnyView(CypressIcon(size: 36))),
                 CategoryExpandedItem(assetName: "palm", systemName: "leaf.fill", labelKey: "plant_palm", action: { onSelect(Palm.objectId) }, customIcon: AnyView(PalmIcon(size: 36))),
+                CategoryExpandedItem(assetName: "reed", systemName: "leaf.fill", labelKey: "plant_reed", action: { onSelect(Reed.objectId) }, customIcon: AnyView(ReedIcon(size: 36))),
+                CategoryExpandedItem(assetName: "willow", systemName: "leaf.fill", labelKey: "plant_willow", action: { onSelect(Willow.objectId) }, customIcon: AnyView(WillowIcon(size: 36))),
             ]
         case .spomenici:
             return [

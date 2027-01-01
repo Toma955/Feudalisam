@@ -42,6 +42,8 @@ enum PlaceableSceneKitTypes {
         Fir.self,
         Cypress.self,
         Palm.self,
+        Reed.self,
+        Willow.self,
         SmallRock.self,
         MediumRock.self,
         LargeRock.self,

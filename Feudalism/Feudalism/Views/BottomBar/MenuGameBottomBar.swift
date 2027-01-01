@@ -152,6 +152,7 @@ enum BottomBarBrowseCatalog {
                 Road.objectId, StoneSlab.objectId, Bridge.objectId, Tunnel.objectId,
                 Canal.objectId, River.objectId, OrnamentalTree.objectId, Tree.objectId,
                 Oak.objectId, Fir.objectId, Cypress.objectId, Palm.objectId,
+                Reed.objectId, Willow.objectId,
                 Monument.objectId, Flag.objectId, Torch.objectId, Candle.objectId,
                 Fountain.objectId, Roof.objectId, Well.objectId, Spring.objectId
             ]

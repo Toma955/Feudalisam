@@ -178,6 +178,20 @@ final class GameMap: ObservableObject {
         objectWillChange.send()
     }
 
+    /// Jedan upis cijelog rječnika ćelija. Pojedinačni `cells[id] =` na 200×200 kopira ~40k ćelija i šalje `@Published` po ćeliji.
+    func mutateCells(_ body: (inout [String: MapCell]) -> Void) {
+        var next = cells
+        body(&next)
+        cells = next
+    }
+
+    /// Jedan upis visina vrhova.
+    func mutateVertexHeights(_ body: (inout [String: CGFloat]) -> Void) {
+        var next = vertexHeights
+        body(&next)
+        vertexHeights = next
+    }
+
     /// Postavi teren ćelije (pustinja, plodna, put, …) sa zadanim kretanjem i gradnjom.
     /// More se ne može obrisati ni prebrisati drugom podlogom.
     /// `publish: false` za batch paint (npr. pravokutnik mora) — bez stotine objectWillChange.
@@ -474,12 +488,27 @@ final class GameMap: ObservableObject {
         objectWillChange.send()
     }
 
-    /// Ukloni stabla koja pokrivaju ćeliju (npr. kad se boja voda preko njih).
+    /// Ukloni biljke koje više ne stoje na svom staništu (npr. stablo u vodi, trstika izvan močvare).
     /// Vraća id-eve uklonjenih placementa.
     @discardableResult
     func removePlantTrees(at coordinate: MapCoordinate, publish: Bool = true) -> [String] {
-        let doomed = placements.filter {
-            BuildRules.isPlantTree($0.objectId) && $0.contains(coordinate)
+        removePlantTrees(at: Set([coordinate]), publish: publish)
+    }
+
+    /// Biljke koje pokrivaju bilo koju od zadanih ćelija i više ne odgovaraju terenu.
+    func removePlantTrees(at coordinates: Set<MapCoordinate>, publish: Bool = true) -> [String] {
+        guard !coordinates.isEmpty else { return [] }
+        let doomed = placements.filter { placement in
+            guard BuildRules.isHabitatPlant(placement.objectId) else { return false }
+            guard coordinates.contains(where: { placement.contains($0) }) else { return false }
+            return !BuildRules.habitatPlantFits(
+                objectId: placement.objectId,
+                row: placement.row,
+                col: placement.col,
+                width: placement.width,
+                height: placement.height,
+                map: self
+            )
         }
         guard !doomed.isEmpty else { return [] }
         let ids = doomed.map(\.id)
@@ -489,18 +518,19 @@ final class GameMap: ObservableObject {
         return ids
     }
 
-    /// Stabla na bilo kojoj vodenoj ćeliji (čišćenje postojećih mapa).
+    /// Biljke koje više ne stoje na svom staništu (čišćenje postojećih mapa).
     @discardableResult
     func removePlantTreesFromWater(publish: Bool = true) -> [String] {
         let doomed = placements.filter { p in
-            guard BuildRules.isPlantTree(p.objectId) else { return false }
-            for coord in p.coveredCoordinates() {
-                if let cell = cell(row: coord.row, col: coord.col),
-                   BuildRules.isWaterSurface(cell.povrsina) {
-                    return true
-                }
-            }
-            return false
+            guard BuildRules.isHabitatPlant(p.objectId) else { return false }
+            return !BuildRules.habitatPlantFits(
+                objectId: p.objectId,
+                row: p.row,
+                col: p.col,
+                width: p.width,
+                height: p.height,
+                map: self
+            )
         }
         guard !doomed.isEmpty else { return [] }
         let ids = doomed.map(\.id)

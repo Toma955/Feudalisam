@@ -92,6 +92,53 @@ struct CypressIcon: View {
     }
 }
 
+struct ReedIcon: View {
+    var size: CGFloat = 36
+    var body: some View {
+        let s = size
+        ZStack {
+            ForEach(0..<5, id: \.self) { i in
+                Capsule()
+                    .fill(i % 2 == 0 ? Color(red: 0.34, green: 0.50, blue: 0.18) : Color(red: 0.42, green: 0.56, blue: 0.20))
+                    .frame(width: s * 0.07, height: s * 0.72)
+                    .rotationEffect(.degrees(Double(i) * 6 - 12))
+                    .offset(x: CGFloat(i - 2) * s * 0.10, y: s * 0.06)
+            }
+            ForEach(0..<3, id: \.self) { i in
+                Capsule()
+                    .fill(Color(red: 0.42, green: 0.28, blue: 0.12))
+                    .frame(width: s * 0.08, height: s * 0.16)
+                    .offset(x: CGFloat(i - 1) * s * 0.16, y: -s * 0.30)
+            }
+        }
+        .frame(width: s, height: s)
+    }
+}
+
+struct WillowIcon: View {
+    var size: CGFloat = 36
+    var body: some View {
+        let s = size
+        ZStack {
+            Capsule()
+                .fill(Color(red: 0.34, green: 0.26, blue: 0.16))
+                .frame(width: s * 0.12, height: s * 0.42)
+                .offset(y: s * 0.22)
+            Ellipse()
+                .fill(Color(red: 0.32, green: 0.50, blue: 0.20))
+                .frame(width: s * 0.70, height: s * 0.36)
+                .offset(y: -s * 0.16)
+            ForEach(0..<4, id: \.self) { i in
+                Capsule()
+                    .fill(Color(red: 0.26, green: 0.44, blue: 0.18))
+                    .frame(width: s * 0.07, height: s * 0.38)
+                    .offset(x: CGFloat(i) * s * 0.14 - s * 0.21, y: s * 0.10)
+            }
+        }
+        .frame(width: s, height: s)
+    }
+}
+
 struct PalmIcon: View {
     var size: CGFloat = 36
     var body: some View {
@@ -162,6 +209,8 @@ struct PlantsButtonExpandedView: View {
             CategoryExpandedItem(assetName: "fir", systemName: "triangle.fill", labelKey: "plant_fir", action: { select(Fir.objectId) }, customIcon: AnyView(FirIcon(size: 36))),
             CategoryExpandedItem(assetName: "cypress", systemName: "leaf.fill", labelKey: "plant_cypress", action: { select(Cypress.objectId) }, customIcon: AnyView(CypressIcon(size: 36))),
             CategoryExpandedItem(assetName: "palm", systemName: "leaf.fill", labelKey: "plant_palm", action: { select(Palm.objectId) }, customIcon: AnyView(PalmIcon(size: 36))),
+            CategoryExpandedItem(assetName: "reed", systemName: "leaf.fill", labelKey: "plant_reed", action: { select(Reed.objectId) }, customIcon: AnyView(ReedIcon(size: 36))),
+            CategoryExpandedItem(assetName: "willow", systemName: "leaf.fill", labelKey: "plant_willow", action: { select(Willow.objectId) }, customIcon: AnyView(WillowIcon(size: 36))),
             CategoryExpandedItem(assetName: "stone_resource", systemName: "circle.fill", labelKey: "plant_rock_small", action: { select(SmallRock.objectId) }, customIcon: AnyView(RockIcon(size: 36, scale: 0.62))),
             CategoryExpandedItem(assetName: "stone_resource", systemName: "circle.fill", labelKey: "plant_rock_medium", action: { select(MediumRock.objectId) }, customIcon: AnyView(RockIcon(size: 36, scale: 0.82))),
             CategoryExpandedItem(assetName: "stone_resource", systemName: "circle.fill", labelKey: "plant_rock_large", action: { select(LargeRock.objectId) }, customIcon: AnyView(RockIcon(size: 36, scale: 1))),

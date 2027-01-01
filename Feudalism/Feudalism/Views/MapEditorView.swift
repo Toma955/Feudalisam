@@ -149,6 +149,7 @@ struct MapEditorView: View {
                     } : nil,
                     terrainPaintSeaPreview: (isWaterPaintActive && padBrush == .more)
                         || (isTerrainActive && paintMode == .podloge && padBrush == .more),
+                    terrainPaintWaterPathPad: (isWaterPaintActive && padBrush.usesWaterPathDraft) ? padBrush : nil,
                     onCellSelectionToggle: nil,
                     isCellSelectionMode: false,
                     onVertexDotSelected: nil,

@@ -159,19 +159,23 @@ struct MapEditorChoiceView: View {
                     Divider().background(Color.white.opacity(0.2))
 
                     sectionLabel("Od kopna")
-                    Text("Postoci se računaju od kopna (ne od cijele mape). Ostatak ostaje obično tlo.")
+                    Text("Na kopnu je zemlja 100%. Rijeke, jezera, kamen, željezo i oranice smanjuju zemlju. Sve to i dalje ostaje kopno, ne more.")
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.45))
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    earthRemainderRow
                     riverCountRow
-                    sliderRow("Jezera", value: $params.lakes)
-                    sliderRow("Močvare", value: $params.swamps)
-                    sliderRow("Plodna zemlja", value: $params.fertile)
-                    sliderRow("Pustinja", value: $params.desert)
-                    sliderRow("Željezo", value: $params.iron)
-                    sliderRow("Kamen", value: $params.stone)
+                    landShareRow("Jezera", feature: .lakes)
+                    landShareRow("Močvare", feature: .swamps)
+                    landShareRow("Plodna zemlja", feature: .fertile)
+                    landShareRow("Pustinja", feature: .desert)
+                    landShareRow("Željezo", feature: .iron)
+                    landShareRow("Kamen", feature: .stone)
                     sliderRow("Stabla", value: $params.trees)
                     sliderRow("Od toga šuma", value: $params.forest)
+                    if params.forestHabitatsVisible {
+                        forestHabitatSliders
+                    }
                     sliderRow("Brda (visina)", value: $params.hills)
 
                     HStack {
@@ -262,14 +266,15 @@ struct MapEditorChoiceView: View {
     // MARK: - Load
 
     private func mapPickerContent(slot: MapEditorSlot) -> some View {
-        let entries = MapCatalog.entries(forSlot: slot)
+        let _ = slot
+        let entries = MapCatalog.allEntries()
         return VStack(spacing: 16) {
-            header(title: "Učitaj — \(slot.displayName)", showBack: true) {
+            header(title: "Učitaj mapu", showBack: true) {
                 mode = .root
             }
 
             if entries.isEmpty {
-                Text("Nema spremljenih mapa u ovom slotu.")
+                Text("Nema spremljenih mapa.")
                     .font(.system(size: 14))
                     .foregroundStyle(.white.opacity(0.65))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -476,6 +481,78 @@ struct MapEditorChoiceView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Zemlja je ostatak kopna. Raste kad se ostali udjeli kopna smanje.
+    private var earthRemainderRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Zemlja")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                Spacer()
+                Text("\(Int((params.earthShare * 100).rounded()))%")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.12))
+                    Capsule()
+                        .fill(Color.yellow.opacity(0.75))
+                        .frame(width: max(4, geo.size.width * params.earthShare))
+                }
+            }
+            .frame(height: 8)
+            Text("Ostatak kopna nakon rijeka, jezera, močvara, oranica, pustinje, kamena i željeza.")
+                .font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.4))
+        }
+    }
+
+    @ViewBuilder
+    private var forestHabitatSliders: some View {
+        Text("Šumska staništa. Klizač se vidi samo ako to stanište postoji na mapi.")
+            .font(.system(size: 11))
+            .foregroundStyle(.white.opacity(0.45))
+            .frame(maxWidth: .infinity, alignment: .leading)
+        if params.showsTreesBySeaSlider {
+            sliderRow("Stabla uz more", value: $params.treesBySea)
+        }
+        if params.showsPalmSlider {
+            sliderRow("Stabla na pijesku (palme)", value: $params.treesOnSand)
+        }
+        if params.showsFarmlandTreeSlider {
+            sliderRow("Stabla na oranicama", value: $params.treesOnFarmland)
+        }
+        if params.showsWillowSlider {
+            sliderRow("Stabla uz vodu / jezera (vrbe)", value: $params.treesByWater)
+        }
+        if params.showsReedSlider {
+            sliderRow("Biljke u močvari (trstika)", value: $params.reedsInSwamp)
+        }
+    }
+
+    private func landShareRow(_ title: String, feature: LandCompositionFeature) -> some View {
+        sliderRow(title, value: Binding(
+            get: {
+                switch feature {
+                case .lakes: return params.lakes
+                case .swamps: return params.swamps
+                case .fertile: return params.fertile
+                case .desert: return params.desert
+                case .iron: return params.iron
+                case .stone: return params.stone
+                case .rivers: return params.riverLandShare
+                }
+            },
+            set: { newValue in
+                params.setLandShare(feature, newValue)
+                if params.clampedRivers > params.maxAllowedRivers {
+                    params.setRiverCount(params.maxAllowedRivers)
+                }
+            }
+        ))
+    }
+
     private var riverCountRow: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -490,7 +567,7 @@ struct MapEditorChoiceView: View {
             Slider(
                 value: Binding(
                     get: { Double(params.clampedRivers) },
-                    set: { params.rivers = min(MapGenerationParams.maxRivers, max(0, Int($0.rounded()))) }
+                    set: { params.setRiverCount(Int($0.rounded())) }
                 ),
                 in: 0...Double(MapGenerationParams.maxRivers),
                 step: 1
@@ -574,10 +651,18 @@ struct MapEditorChoiceView: View {
             loadErrorMessage = "Unesi naziv mape."
             return
         }
+        let catalogSlot = generation?.catalogSlot ?? .solo
+        let fileName = MapStorage.fileName(forMapName: name, slotFallback: catalogSlot)
+        if let fileURL = MapStorage.fileURL(side: selectedPreset.side, fileName: fileName),
+           FileManager.default.fileExists(atPath: fileURL.path) {
+            loadErrorMessage = "Mapa „\(name)” već postoji. Odaberi drugi naziv ili je prvo obriši u popisu mapa."
+            return
+        }
         // Solo (1 start): uvijek solo slot; više startova → dual/trio…
         var gen = generation
         if var g = gen {
             g.syncLandSeaFromLand()
+            g.clampLandComposition()
             if g.clampedStartPositions == 1 {
                 g.startPositions = 1
             }

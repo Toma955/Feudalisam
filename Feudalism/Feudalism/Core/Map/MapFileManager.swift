@@ -61,6 +61,7 @@ enum MapFileManager {
 
         MapStorage.createSizeFoldersIfNeeded()
         guard let fileURL = MapStorage.fileURL(side: side, fileName: fileName) else { return nil }
+        if FileManager.default.fileExists(atPath: fileURL.path) { return nil }
         let (saved, _) = save(data: data, to: fileURL)
         guard saved else { return nil }
 

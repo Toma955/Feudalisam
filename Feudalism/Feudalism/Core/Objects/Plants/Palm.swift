@@ -3,7 +3,7 @@
 //  Feudalism
 //
 //  Divlja palma: vitko deblo, kruna od perja i grozdovi banana.
-//  Sječar bere banane (smočnica); ne daje daske.
+//  Sječar bere banane (smočnica); ne daje daske. Samo pijesak pustinje i morske obale.
 //
 
 import Foundation

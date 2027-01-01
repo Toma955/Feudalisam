@@ -29,22 +29,92 @@ enum BuildRules {
     /// Stabla i kamenčići nisu građevine — ne traže podlogu.
     static let decorationObjectIds: Set<String> = [
         Tree.objectId, Oak.objectId, Fir.objectId, Cypress.objectId, Palm.objectId,
+        Reed.objectId, Willow.objectId,
         SmallRock.objectId, MediumRock.objectId, LargeRock.objectId
     ]
 
     /// Stabla samo na zelenoj površini — nikad more / rijeka / jezero / močvara.
     static let plantTreeObjectIds: Set<String> = [
-        Tree.objectId, Oak.objectId, Fir.objectId, Cypress.objectId, Palm.objectId,
+        Tree.objectId, Oak.objectId, Fir.objectId, Cypress.objectId,
         OrnamentalTree.objectId
     ]
 
-    /// Površine na kojima stabla ne smiju (niti se smiju ostaviti).
+    /// Biljke s vlastitim staništem: trstika, vrba, palma i obična stabla.
+    static let habitatPlantObjectIds: Set<String> = plantTreeObjectIds.union([
+        Palm.objectId, Reed.objectId, Willow.objectId
+    ])
+
+    /// Kopno na kojem vrba smije stajati (ne pustinja, ne pijesak obale).
+    static let willowLandSurfaces: Set<PovrsinaType> = [.trava, .tlo, .plodna]
+
+    /// Pijesak za palmu: pustinja ili morska obala.
+    static let palmSandSurfaces: Set<PovrsinaType> = [.pustinja, .obala]
+
+    /// Površine na kojima obična stabla ne smiju (niti se smiju ostaviti).
     static func isWaterSurface(_ surface: PovrsinaType) -> Bool {
         surface == .more || surface == .voda || surface == .mocvara
     }
 
     static func isPlantTree(_ objectId: String) -> Bool {
         plantTreeObjectIds.contains(objectId)
+    }
+
+    static func isHabitatPlant(_ objectId: String) -> Bool {
+        habitatPlantObjectIds.contains(objectId)
+    }
+
+    static func isPalmSand(_ surface: PovrsinaType) -> Bool {
+        palmSandSurfaces.contains(surface)
+    }
+
+    /// Trstika: svaka ćelija tlocrta je močvara uz rub (susjed nije močvara).
+    static func reedFootprintFits(row: Int, col: Int, width: Int, height: Int, map: GameMap) -> Bool {
+        for r in row..<(row + max(1, height)) {
+            for c in col..<(col + max(1, width)) {
+                guard swampCellIsEdge(row: r, col: c, map: map) else { return false }
+            }
+        }
+        return true
+    }
+
+    /// Močvarna ćelija čiji susjed (ili rub mape) nije močvara.
+    static func swampCellIsEdge(row: Int, col: Int, map: GameMap) -> Bool {
+        guard map.cell(row: row, col: col)?.povrsina == .mocvara else { return false }
+        for dr in -1...1 {
+            for dc in -1...1 {
+                if dr == 0, dc == 0 { continue }
+                guard let neighbor = map.cell(row: row + dr, col: col + dc) else { return true }
+                if neighbor.povrsina != .mocvara { return true }
+            }
+        }
+        return false
+    }
+
+    /// Vrba: kopno uz rijeku ili jezero, ne u vodi i ne na pustinji.
+    static func willowFootprintFits(row: Int, col: Int, width: Int, height: Int, map: GameMap) -> Bool {
+        var touchesWater = false
+        for r in row..<(row + max(1, height)) {
+            for c in col..<(col + max(1, width)) {
+                guard let cell = map.cell(row: r, col: c) else { return false }
+                guard willowLandSurfaces.contains(cell.povrsina), cell.buildable else { return false }
+                if cellTouchesRiverOrLake(row: r, col: c, map: map) { touchesWater = true }
+            }
+        }
+        return touchesWater
+    }
+
+    static func cellTouchesRiverOrLake(row: Int, col: Int, map: GameMap) -> Bool {
+        for dr in -1...1 {
+            for dc in -1...1 {
+                if dr == 0, dc == 0 { continue }
+                if map.cell(row: row + dr, col: col + dc)?.povrsina == .voda { return true }
+            }
+        }
+        return false
+    }
+
+    static func habitatPlantFits(objectId: String, row: Int, col: Int, width: Int, height: Int, map: GameMap) -> Bool {
+        violation(objectId: objectId, row: row, col: col, width: width, height: height, map: map, groundwater: nil) == nil
     }
 
     /// Ceste, ploče i ukras dvorca idu na bilo koju građevnu ćeliju.
@@ -149,6 +219,15 @@ enum BuildRules {
 
     /// Smije li se objekt na jednoj ćeliji (samo teren i oznaka ćelije).
     static func cellAllows(_ cell: MapCell, objectId: String) -> Bool {
+        if objectId == Reed.objectId {
+            return cell.povrsina == .mocvara
+        }
+        if objectId == Palm.objectId {
+            return isPalmSand(cell.povrsina) && cell.buildable
+        }
+        if objectId == Willow.objectId {
+            return willowLandSurfaces.contains(cell.povrsina) && cell.buildable
+        }
         // Stabla: nikad u vodi (more / rijeka / jezero / močvara).
         if isPlantTree(objectId), isWaterSurface(cell.povrsina) {
             return false
@@ -225,10 +304,25 @@ enum BuildRules {
                     return "Građevina mora stati unutar mape."
                 }
                 if cell.povrsina == .more {
-                    if isPlantTree(objectId) { return "Stablo ne smije u more." }
+                    if isHabitatPlant(objectId) { return "Biljka ne smije u more." }
                     return "Na moru se ne može graditi."
                 }
                 if !cellAllows(cell, objectId: objectId) {
+                    if objectId == Reed.objectId {
+                        return "Trstika ide samo na močvaru, uz rub."
+                    }
+                    if objectId == Palm.objectId {
+                        return "Palma ide samo na pijesak pustinje ili morske obale."
+                    }
+                    if objectId == Willow.objectId {
+                        if cell.povrsina == .pustinja {
+                            return "Vrba ne ide na pustinju."
+                        }
+                        if isWaterSurface(cell.povrsina) {
+                            return "Vrba ne smije u vodu (more / rijeka / jezero / močvara)."
+                        }
+                        return "Vrba ide na kopno uz rijeku ili jezero (trava / tlo / plodna)."
+                    }
                     if isPlantTree(objectId) {
                         if isWaterSurface(cell.povrsina) {
                             return "Stablo ne smije u vodu (more / rijeka / jezero / močvara)."
@@ -263,6 +357,14 @@ enum BuildRules {
             case .none:
                 break
             }
+        }
+        if objectId == Reed.objectId,
+           !reedFootprintFits(row: row, col: col, width: width, height: height, map: map) {
+            return "Trstika ide samo na rub močvare."
+        }
+        if objectId == Willow.objectId,
+           !willowFootprintFits(row: row, col: col, width: width, height: height, map: map) {
+            return "Vrba ide na kopno uz rijeku ili jezero, ne na pustinju."
         }
         if objectId == Spring.objectId,
            groundwater?.coversWater(row: row, col: col, width: width, height: height) != true {

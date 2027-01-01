@@ -6,6 +6,7 @@
     "object_fir": { "cut": 10, "saw": 6, "planks": 10, "bananas": 0 },
     "object_cypress": { "cut": 9, "saw": 6, "planks": 10, "bananas": 0 },
     "object_palm": { "cut": 8, "saw": 1, "planks": 0, "bananas": 4 },
+    "object_willow": { "cut": 8, "saw": 6, "planks": 8, "bananas": 0 },
     "object_tree": { "cut": 8, "saw": 6, "planks": 10, "bananas": 0 }
   }
 }

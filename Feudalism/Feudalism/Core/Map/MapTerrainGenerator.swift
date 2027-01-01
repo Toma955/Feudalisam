@@ -5,7 +5,8 @@
 //  Proceduralna generacija terena za Map Editor — slideri (rijeke, jezera, močvare,
 //  more, plodno, željezo, kamen, pustinja, brda). Bez hardkodiranog „levela”.
 //  Pravila: more na rubu, bez otoka osim načina Otok, rijeke se spajaju i vijugaju,
-//  rijeka nije kratka i završava u moru, jezeru, drugoj rijeci ili na rubu mape,
+//  rijeka nije kratka i završava u moru, uz jezero (s razmakom kopna ili obale), drugoj rijeci ili na rubu mape,
+//  rijeka i jezero se ne dodiruju ni rubom ni kutom,
 //  rijeka ne ide kroz močvaru i ne izlazi iz nje, jezera i močvare odvojene od mora,
 //  plodno u grupama uz vodu, pustinja je jedna cjelina, bez zelenog u pustinji, stabla uz zeleno.
 //
@@ -33,8 +34,9 @@ enum CoastShape: String, CaseIterable, Identifiable, Equatable {
 /// Parametri generacije. Veličina mape bira se zasebno (preset).
 ///
 /// **Podjela mape:** `landMass + sea == 1` (cijela mapa).
-/// **Od kopna:** jezera / močvare / plodno / rude / pustinja / stabla
-/// su udjeli **od ćelija kopna**, ne od cijele mape.
+/// **Od kopna:** zemlja je ostatak. Rijeke, jezera, močvare, oranice, pustinja,
+/// kamen i željezo i dalje su kopno, ali smanjuju površinu obične zemlje.
+/// Zbroj tih udjela ne smije prijeći kopno.
 /// **Rijeke:** cijeli broj 0…12.
 struct MapGenerationParams: Equatable {
     /// Udio kopna na mapi (0…1). More = 1 − landMass.
@@ -65,11 +67,24 @@ struct MapGenerationParams: Equatable {
     var trees: Double = 0.28
     /// Koliki dio stabala ide u šume (grupe); ostatak je razbacan.
     var forest: Double = 0.55
+    /// Gustoća stabala uz more, kad šuma postoji.
+    var treesBySea: Double = 0.18
+    /// Gustoća palmi na pijesku, kad šuma i pijesak postoje.
+    var treesOnSand: Double = 0.16
+    /// Gustoća stabala na oranicama, kad šuma i plodno postoje.
+    var treesOnFarmland: Double = 0.28
+    /// Gustoća vrba uz rijeku ili jezero, kad šuma i voda postoje.
+    var treesByWater: Double = 0.22
+    /// Gustoća trstike na rubu močvare, kad šuma i močvara postoje.
+    var reedsInSwamp: Double = 0.42
     /// Sjeme (isti seed = ista mapa).
     var seed: UInt64 = UInt64.random(in: 1...UInt64.max)
 
     static let `default` = MapGenerationParams()
     static let maxRivers = 12
+    /// Procijenjeni udio kopna koji jedna rijeka zauzme.
+    static let riverLandSharePerRiver = 0.008
+    static let landFeatureEpsilon = 0.005
 
     /// Drži `landMass + sea == 1` (izvor istine = landMass).
     mutating func syncLandSeaFromLand() {
@@ -93,6 +108,112 @@ struct MapGenerationParams: Equatable {
 
     var hasSea: Bool { sea > 0.000_5 }
 
+    var hasSand: Bool { desert > Self.landFeatureEpsilon || hasSea }
+    var hasSwamp: Bool { swamps > Self.landFeatureEpsilon }
+    var hasFarmland: Bool { fertile > Self.landFeatureEpsilon }
+    var hasRiverOrLake: Bool { clampedRivers > 0 || lakes > Self.landFeatureEpsilon }
+
+    /// Šumska staništa se nude tek kad šuma postoji.
+    var forestHabitatsVisible: Bool { forest > Self.landFeatureEpsilon }
+
+    var showsTreesBySeaSlider: Bool { forestHabitatsVisible && hasSea }
+    var showsPalmSlider: Bool { forestHabitatsVisible && hasSand }
+    var showsFarmlandTreeSlider: Bool { forestHabitatsVisible && hasFarmland }
+    var showsWillowSlider: Bool { forestHabitatsVisible && hasRiverOrLake }
+    var showsReedSlider: Bool { forestHabitatsVisible && hasSwamp }
+
+    /// Procijenjeni udio kopna pod rijekama.
+    var riverLandShare: Double {
+        Double(clampedRivers) * Self.riverLandSharePerRiver
+    }
+
+    /// Zbroj udjela kopna koji nisu obična zemlja.
+    var claimedLandShare: Double {
+        let shares = max(0, lakes) + max(0, swamps) + max(0, fertile)
+            + max(0, desert) + max(0, iron) + max(0, stone) + riverLandShare
+        return min(1, shares)
+    }
+
+    /// Ostatak kopna: obična zemlja. Počinje kao 100% kopna.
+    var earthShare: Double {
+        max(0, 1 - claimedLandShare)
+    }
+
+    /// Najveći udio koji jedan klizač kopna smije uzeti, uz ostale udjele.
+    func remainingLandShare(excluding feature: LandCompositionFeature) -> Double {
+        var claimed = riverLandShare
+        if feature != .lakes { claimed += max(0, lakes) }
+        if feature != .swamps { claimed += max(0, swamps) }
+        if feature != .fertile { claimed += max(0, fertile) }
+        if feature != .desert { claimed += max(0, desert) }
+        if feature != .iron { claimed += max(0, iron) }
+        if feature != .stone { claimed += max(0, stone) }
+        if feature == .rivers {
+            claimed = max(0, lakes) + max(0, swamps) + max(0, fertile)
+                + max(0, desert) + max(0, iron) + max(0, stone)
+        }
+        return max(0, 1 - claimed)
+    }
+
+    var maxAllowedRivers: Int {
+        let room = remainingLandShare(excluding: .rivers)
+        let byLand = Int((room / Self.riverLandSharePerRiver).rounded(.down))
+        return min(Self.maxRivers, max(0, byLand))
+    }
+
+    mutating func setLandShare(_ feature: LandCompositionFeature, _ value: Double) {
+        let cap = remainingLandShare(excluding: feature)
+        let next = min(cap, min(1, max(0, value)))
+        switch feature {
+        case .lakes: lakes = next
+        case .swamps: swamps = next
+        case .fertile: fertile = next
+        case .desert: desert = next
+        case .iron: iron = next
+        case .stone: stone = next
+        case .rivers: break
+        }
+    }
+
+    mutating func setRiverCount(_ count: Int) {
+        rivers = min(maxAllowedRivers, max(0, count))
+    }
+
+    /// Drži zbroj kopnenih udjela unutar kopna. Zemlja ostaje ostatak.
+    mutating func clampLandComposition() {
+        lakes = min(1, max(0, lakes))
+        swamps = min(1, max(0, swamps))
+        fertile = min(1, max(0, fertile))
+        desert = min(1, max(0, desert))
+        iron = min(1, max(0, iron))
+        stone = min(1, max(0, stone))
+        rivers = clampedRivers
+        treesBySea = min(1, max(0, treesBySea))
+        treesOnSand = min(1, max(0, treesOnSand))
+        treesOnFarmland = min(1, max(0, treesOnFarmland))
+        treesByWater = min(1, max(0, treesByWater))
+        reedsInSwamp = min(1, max(0, reedsInSwamp))
+
+        let fractional = lakes + swamps + fertile + desert + iron + stone
+        let riverShare = riverLandShare
+        if fractional + riverShare > 1 {
+            let roomForFractions = max(0, 1 - riverShare)
+            if fractional > 0, roomForFractions < fractional {
+                let scale = roomForFractions / fractional
+                lakes *= scale
+                swamps *= scale
+                fertile *= scale
+                desert *= scale
+                iron *= scale
+                stone *= scale
+            }
+            while rivers > 0, riverLandShare + lakes + swamps + fertile + desert + iron + stone > 1 {
+                rivers -= 1
+            }
+        }
+        rivers = min(clampedRivers, maxAllowedRivers)
+    }
+
     /// Slot kataloga prema broju startova.
     var catalogSlot: MapEditorSlot {
         MapEditorSlot.fromStartCount(clampedStartPositions)
@@ -110,6 +231,17 @@ struct MapGenerationParams: Equatable {
     mutating func randomizeSeed() {
         seed = UInt64.random(in: 1...UInt64.max)
     }
+}
+
+/// Kopneni udio koji smanjuje običnu zemlju, a ostaje kopno.
+enum LandCompositionFeature {
+    case rivers
+    case lakes
+    case swamps
+    case fertile
+    case desert
+    case iron
+    case stone
 }
 
 /// Generira ćelije + visine vrhova prema parametrima.
@@ -142,7 +274,7 @@ enum MapTerrainGenerator {
 
         var synced = params
         synced.syncLandSeaFromLand()
-        synced.rivers = synced.clampedRivers
+        synced.clampLandComposition()
 
         var grid = TerrainGrid(rows: rows, cols: cols, fill: .tlo)
         var rng = SplitMix64(seed: seed ^ 0xC0A57)
@@ -161,11 +293,11 @@ enum MapTerrainGenerator {
 
         // 3) Jezera — zatvorene kotline, odvojene od mora.
         var lakeMask = [Bool](repeating: false, count: rows * cols)
-        if params.lakes > 0.005, landCellCount > 0 {
+        if synced.lakes > 0.005, landCellCount > 0 {
             placeLakes(
                 grid: &grid,
                 lakeMask: &lakeMask,
-                targetCells: max(1, Int((landN * params.lakes).rounded())),
+                targetCells: max(1, Int((landN * synced.lakes).rounded())),
                 noise: moistNoise,
                 rng: &rng
             )
@@ -181,14 +313,15 @@ enum MapTerrainGenerator {
                 noise: moistNoise
             )
             separateLakesFromSea(grid: &grid, lakeMask: &lakeMask)
+            separateLakesFromRivers(grid: &grid, lakeMask: lakeMask)
         }
 
         // 5) Močvare — uz vodu jače, bez dodira s morem.
         //    Rijeka ne ide kroz močvaru. Ako bi močvara skratila tok, koridor ostaje otvoren.
-        if params.swamps > 0.005 {
+        if synced.swamps > 0.005 {
             paintLandFraction(
                 grid: &grid,
-                fraction: params.swamps,
+                fraction: synced.swamps,
                 noise: moistNoise,
                 saltX: 0, saltY: 0,
                 scale: 28,
@@ -202,22 +335,24 @@ enum MapTerrainGenerator {
             separateSwampsFromSea(grid: &grid)
         }
         finishRiverNetwork(grid: &grid, lakeMask: lakeMask, noise: moistNoise)
+        separateLakesFromRivers(grid: &grid, lakeMask: lakeMask)
+        finishRiverNetwork(grid: &grid, lakeMask: lakeMask, noise: moistNoise)
 
         // 6) Plodno — grupe oko rijeka, jezera i močvara, dio i dalje od vode.
-        if params.fertile > 0.005 {
+        if synced.fertile > 0.005 {
             paintFertile(
                 grid: &grid,
-                fraction: params.fertile,
+                fraction: synced.fertile,
                 noise: landNoise,
                 rng: &rng
             )
         }
 
         // 7) Pustinja — jedna spojena cjelina, ≈ desert × preostalo tlo.
-        if params.desert > 0.005 {
+        if synced.desert > 0.005 {
             paintConnectedDesert(
                 grid: &grid,
-                fraction: params.desert,
+                fraction: synced.desert,
                 noise: landNoise,
                 rng: &rng
             )
@@ -261,15 +396,25 @@ enum MapTerrainGenerator {
         keepRiversClearOfSwamps(grid: &grid, lakeMask: lakeMask)
         enforceGeneratedWaterShapes(grid: &grid, lakeMask: &lakeMask)
         keepRiversClearOfSwamps(grid: &grid, lakeMask: lakeMask)
+        separateLakesFromRivers(grid: &grid, lakeMask: lakeMask)
+        finishRiverNetwork(grid: &grid, lakeMask: lakeMask, noise: moistNoise)
+        keepRiversClearOfSwamps(grid: &grid, lakeMask: lakeMask)
+        enforceGeneratedWaterShapes(grid: &grid, lakeMask: &lakeMask)
+        separateLakesFromRivers(grid: &grid, lakeMask: lakeMask)
+        finishRiverNetwork(grid: &grid, lakeMask: lakeMask, noise: moistNoise)
+        enforceGeneratedWaterShapes(grid: &grid, lakeMask: &lakeMask)
+        separateLakesFromRivers(grid: &grid, lakeMask: lakeMask)
+        finishRiverNetwork(grid: &grid, lakeMask: lakeMask, noise: moistNoise)
+        separateLakesFromRivers(grid: &grid, lakeMask: lakeMask)
         keepLargestDesert(grid: &grid)
         paintShores(grid: &grid)
         keepLargestDesert(grid: &grid)
         groupFertilePatches(grid: &grid)
         purgeGreenSurroundedByDesert(grid: &grid)
-        if params.desert > 0.005 {
+        if synced.desert > 0.005 {
             restoreConnectedDesert(
                 grid: &grid,
-                fraction: params.desert,
+                fraction: synced.desert,
                 noise: landNoise,
                 rng: &rng
             )
@@ -283,15 +428,35 @@ enum MapTerrainGenerator {
 
     /// Početna mjesta, uravnotežena ruda po lordu, pa stabla / šume.
     static func applyDecorations(to map: GameMap, params: MapGenerationParams) {
-        placeLordStarts(on: map, count: params.clampedStartPositions, seed: params.seed)
+        var synced = params
+        synced.syncLandSeaFromLand()
+        synced.clampLandComposition()
+        placeLordStarts(on: map, count: synced.clampedStartPositions, seed: synced.seed)
         placeBalancedOres(
             on: map,
-            iron: params.iron,
-            stone: params.stone,
-            seed: params.seed &+ 0x0BEEF
+            iron: synced.iron,
+            stone: synced.stone,
+            seed: synced.seed &+ 0x0BEEF
         )
-        placeTrees(on: map, treeDensity: params.trees, forestShare: params.forest, seed: params.seed &+ 0x7EEE)
-        // Sigurnosno: makni stabla koja su ipak završila u vodi.
+        placeTrees(on: map, treeDensity: synced.trees, forestShare: synced.forest, seed: synced.seed &+ 0x7EEE)
+        if synced.forestHabitatsVisible {
+            if mapHasSea(map), synced.treesBySea > MapGenerationParams.landFeatureEpsilon {
+                placeTreesBySea(on: map, density: synced.treesBySea, seed: synced.seed &+ 0x5EA)
+            }
+            if mapHasFarmland(map), synced.treesOnFarmland > MapGenerationParams.landFeatureEpsilon {
+                placeFarmlandTrees(on: map, density: synced.treesOnFarmland, seed: synced.seed &+ 0xFA12)
+            }
+            if mapHasSand(map), synced.treesOnSand > MapGenerationParams.landFeatureEpsilon {
+                placePalms(on: map, density: synced.treesOnSand, seed: synced.seed &+ 0x9A1D)
+            }
+            if mapHasRiverOrLake(map), synced.treesByWater > MapGenerationParams.landFeatureEpsilon {
+                placeWillows(on: map, density: synced.treesByWater, seed: synced.seed &+ 0x71A0)
+            }
+            if mapHasSwamp(map), synced.reedsInSwamp > MapGenerationParams.landFeatureEpsilon {
+                placeReeds(on: map, density: synced.reedsInSwamp, seed: synced.seed &+ 0x51ED)
+            }
+        }
+        // Sigurnosno: makni biljke koje su ipak završile izvan staništa.
         _ = map.removePlantTreesFromWater(publish: false)
     }
 
@@ -437,7 +602,7 @@ enum MapTerrainGenerator {
 
     private static func isOreHost(_ cell: MapCell) -> Bool {
         switch cell.povrsina {
-        case .tlo, .trava, .plodna, .pustinja, .obala: return cell.buildable && cell.resource == nil
+        case .tlo, .trava: return cell.buildable && cell.resource == nil
         default: return false
         }
     }
@@ -609,6 +774,228 @@ enum MapTerrainGenerator {
         case .tlo, .trava: return cell.buildable && cell.resource == nil
         default: return false
         }
+    }
+
+    /// Trstika samo na rubu močvare: močvarna ćelija čiji susjed nije močvara.
+    static func placeReeds(on map: GameMap, density: Double, seed: UInt64) {
+        guard density > MapGenerationParams.landFeatureEpsilon else { return }
+        guard mapHasSwamp(map) else { return }
+        let w = ObjectDimensions.reed.cellWidth
+        let h = ObjectDimensions.reed.cellHeight
+        var candidates: [MapCoordinate] = []
+        for r in 0..<(map.rows - h + 1) {
+            for c in 0..<(map.cols - w + 1) {
+                if BuildRules.reedFootprintFits(row: r, col: c, width: w, height: h, map: map) {
+                    candidates.append(MapCoordinate(row: r, col: c))
+                }
+            }
+        }
+        guard !candidates.isEmpty else { return }
+        var rng = SplitMix64(seed: seed)
+        candidates.shuffle(using: &rng)
+        let want = max(1, Int((Double(candidates.count) * min(1, density)).rounded()))
+        var placed = 0
+        for coord in candidates {
+            guard placed < want else { break }
+            if map.place(objectId: Reed.objectId, width: w, height: h, atRow: coord.row, col: coord.col, publish: false) != nil {
+                placed += 1
+            }
+        }
+        map.objectWillChange.send()
+    }
+
+    /// Vrba na kopnu uz rijeku ili jezero, nikad u vodi i nikad na pustinji.
+    static func placeWillows(on map: GameMap, density: Double, seed: UInt64) {
+        guard density > MapGenerationParams.landFeatureEpsilon else { return }
+        guard mapHasRiverOrLake(map) else { return }
+        let w = ObjectDimensions.willow.cellWidth
+        let h = ObjectDimensions.willow.cellHeight
+        var candidates: [MapCoordinate] = []
+        for r in 0..<(map.rows - h + 1) {
+            for c in 0..<(map.cols - w + 1) {
+                if BuildRules.willowFootprintFits(row: r, col: c, width: w, height: h, map: map) {
+                    candidates.append(MapCoordinate(row: r, col: c))
+                }
+            }
+        }
+        guard !candidates.isEmpty else { return }
+        var rng = SplitMix64(seed: seed)
+        candidates.shuffle(using: &rng)
+        let want = max(1, Int((Double(candidates.count) * min(1, density)).rounded()))
+        var placed = 0
+        for coord in candidates {
+            guard placed < want else { break }
+            if map.place(objectId: Willow.objectId, width: w, height: h, atRow: coord.row, col: coord.col, publish: false) != nil {
+                placed += 1
+            }
+        }
+        map.objectWillChange.send()
+    }
+
+    /// Palma na pijesku pustinje ili morske obale. Ne na travi ni tlu.
+    static func placePalms(on map: GameMap, density: Double, seed: UInt64) {
+        guard density > MapGenerationParams.landFeatureEpsilon else { return }
+        guard mapHasSand(map) else { return }
+        let w = ObjectDimensions.palm.cellWidth
+        let h = ObjectDimensions.palm.cellHeight
+        var coast: [MapCoordinate] = []
+        var desert: [MapCoordinate] = []
+        for r in 0..<(map.rows - h + 1) {
+            for c in 0..<(map.cols - w + 1) {
+                guard palmFootprintIsSand(map: map, row: r, col: c, width: w, height: h) else { continue }
+                let coord = MapCoordinate(row: r, col: c)
+                if palmFootprintTouchesCoast(map: map, row: r, col: c, width: w, height: h) {
+                    coast.append(coord)
+                } else {
+                    desert.append(coord)
+                }
+            }
+        }
+        guard !coast.isEmpty || !desert.isEmpty else { return }
+        var rng = SplitMix64(seed: seed)
+        coast.shuffle(using: &rng)
+        desert.shuffle(using: &rng)
+        let coastWant = coast.isEmpty ? 0 : max(1, Int((Double(coast.count) * min(1, density)).rounded()))
+        let desertWant = desert.isEmpty ? 0 : max(1, Int((Double(desert.count) * min(1, density) * 0.5).rounded()))
+        var placedCoast = 0
+        for coord in coast {
+            guard placedCoast < coastWant else { break }
+            if map.place(objectId: Palm.objectId, width: w, height: h, atRow: coord.row, col: coord.col, publish: false) != nil {
+                placedCoast += 1
+            }
+        }
+        var placedDesert = 0
+        for coord in desert {
+            guard placedDesert < desertWant else { break }
+            if map.place(objectId: Palm.objectId, width: w, height: h, atRow: coord.row, col: coord.col, publish: false) != nil {
+                placedDesert += 1
+            }
+        }
+        map.objectWillChange.send()
+    }
+
+    private static func palmFootprintIsSand(map: GameMap, row: Int, col: Int, width: Int, height: Int) -> Bool {
+        for r in row..<(row + height) {
+            for c in col..<(col + width) {
+                guard let cell = map.cell(row: r, col: c), BuildRules.isPalmSand(cell.povrsina), cell.buildable else {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private static func palmFootprintTouchesCoast(map: GameMap, row: Int, col: Int, width: Int, height: Int) -> Bool {
+        for r in row..<(row + height) {
+            for c in col..<(col + width) {
+                if map.cell(row: r, col: c)?.povrsina == .obala { return true }
+            }
+        }
+        return false
+    }
+
+    /// Stabla na zelenom kopnu uz more.
+    static func placeTreesBySea(on map: GameMap, density: Double, seed: UInt64) {
+        guard density > MapGenerationParams.landFeatureEpsilon else { return }
+        guard mapHasSea(map) else { return }
+        let starts = map.orderedLordStarts
+        let land = plantableLandCells(on: map).filter { cell in
+            starts.allSatisfy { hypot(Double(cell.row - $0.row), Double(cell.col - $0.col)) >= 8 }
+                && cellNearSea(map: map, coord: cell, radius: 5)
+        }
+        guard !land.isEmpty else { return }
+        let want = max(1, Int((Double(land.count) * min(1, density) * 0.18).rounded()))
+        var rng = SplitMix64(seed: seed)
+        var placed = 0
+        var attempts = 0
+        while placed < want, attempts < want * 40 {
+            attempts += 1
+            let coord = land[Int(rng.next() % UInt64(land.count))]
+            let roll = rng.next() % 5
+            let (objectId, w, h): (String, Int, Int) = {
+                if roll == 0 {
+                    return (Cypress.objectId, ObjectDimensions.cypress.cellWidth, ObjectDimensions.cypress.cellHeight)
+                }
+                if roll == 1 {
+                    return (Oak.objectId, ObjectDimensions.oak.cellWidth, ObjectDimensions.oak.cellHeight)
+                }
+                return (Tree.objectId, ObjectDimensions.tree.cellWidth, ObjectDimensions.tree.cellHeight)
+            }()
+            if map.place(objectId: objectId, width: w, height: h, atRow: coord.row, col: coord.col, publish: false) != nil {
+                placed += 1
+            }
+        }
+        map.objectWillChange.send()
+    }
+
+    /// Stabla na ili uz oranice.
+    static func placeFarmlandTrees(on map: GameMap, density: Double, seed: UInt64) {
+        guard density > MapGenerationParams.landFeatureEpsilon else { return }
+        guard mapHasFarmland(map) else { return }
+        let starts = map.orderedLordStarts
+        let land = plantableLandCells(on: map).filter { cell in
+            starts.allSatisfy { hypot(Double(cell.row - $0.row), Double(cell.col - $0.col)) >= 8 }
+                && isOnOrNextToFertile(map: map, coord: cell)
+        }
+        guard !land.isEmpty else { return }
+        let want = max(1, Int((Double(land.count) * min(1, density) * 0.16).rounded()))
+        var rng = SplitMix64(seed: seed)
+        var placed = 0
+        var attempts = 0
+        while placed < want, attempts < want * 40 {
+            attempts += 1
+            let coord = land[Int(rng.next() % UInt64(land.count))]
+            let roll = rng.next() % 4
+            let (objectId, w, h): (String, Int, Int) = {
+                if roll == 0 {
+                    return (Oak.objectId, ObjectDimensions.oak.cellWidth, ObjectDimensions.oak.cellHeight)
+                }
+                return (Tree.objectId, ObjectDimensions.tree.cellWidth, ObjectDimensions.tree.cellHeight)
+            }()
+            if map.place(objectId: objectId, width: w, height: h, atRow: coord.row, col: coord.col, publish: false) != nil {
+                placed += 1
+            }
+        }
+        map.objectWillChange.send()
+    }
+
+    static func mapHasSea(_ map: GameMap) -> Bool {
+        mapHasSurface(map, .more)
+    }
+
+    static func mapHasSand(_ map: GameMap) -> Bool {
+        mapHasSurface(map, .pustinja) || mapHasSurface(map, .obala)
+    }
+
+    static func mapHasSwamp(_ map: GameMap) -> Bool {
+        mapHasSurface(map, .mocvara)
+    }
+
+    static func mapHasFarmland(_ map: GameMap) -> Bool {
+        mapHasSurface(map, .plodna)
+    }
+
+    static func mapHasRiverOrLake(_ map: GameMap) -> Bool {
+        mapHasSurface(map, .voda)
+    }
+
+    private static func mapHasSurface(_ map: GameMap, _ surface: PovrsinaType) -> Bool {
+        for r in 0..<map.rows {
+            for c in 0..<map.cols {
+                if map.cell(row: r, col: c)?.povrsina == surface { return true }
+            }
+        }
+        return false
+    }
+
+    private static func cellNearSea(map: GameMap, coord: MapCoordinate, radius: Int) -> Bool {
+        for dr in -radius...radius {
+            for dc in -radius...radius {
+                let surface = map.cell(row: coord.row + dr, col: coord.col + dc)?.povrsina
+                if surface == .more || surface == .obala { return true }
+            }
+        }
+        return false
     }
 
     private static func plantableLandCells(on map: GameMap) -> [MapCoordinate] {
@@ -1008,7 +1395,7 @@ enum MapTerrainGenerator {
         return painted
     }
 
-    /// Jezero ne smije dirati more ni rijeku koja ide u more. Rijeka smije stati u jezeru.
+    /// Jezero ne smije dirati more ni rijeku koja ide u more. Rijeka ne smije dirati jezero.
     private static func separateLakesFromSea(grid: inout TerrainGrid, lakeMask: inout [Bool]) {
         let riverToSea = riverCellsReachingSea(grid: grid, lakeMask: lakeMask)
         var changed = true
@@ -1029,6 +1416,7 @@ enum MapTerrainGenerator {
             }
         }
         cutLakeRiverLinks(grid: &grid, lakeMask: &lakeMask)
+        separateLakesFromRivers(grid: &grid, lakeMask: lakeMask)
     }
 
     private static func lakeTouchesForbiddenWater(
@@ -1157,6 +1545,7 @@ enum MapTerrainGenerator {
             let c = 2 + Int(rng.next() % UInt64(max(1, grid.cols - 4)))
             let i = grid.idx(r, c)
             guard isRiverHost(grid.surface[i]), !lakeMask[i], !riverMask[i] else { continue }
+            if riverCellBlockedByLake(grid: grid, lakeMask: lakeMask, row: r, col: c) { continue }
             if seaDist[i] < minSea { continue }
             let far = existing.allSatisfy { hypot(Double(r - $0.0), Double(c - $0.1)) >= 10 }
             if !far { continue }
@@ -1194,6 +1583,7 @@ enum MapTerrainGenerator {
             if own.contains(i) { break }
             if lakeMask[i] { break }
             if riverMask[i] { break }
+            if riverCellBlockedByLake(grid: grid, lakeMask: lakeMask, row: r, col: c) { break }
 
             paintRiverCell(grid: &grid, riverMask: &riverMask, row: r, col: c)
             own.insert(i)
@@ -1274,6 +1664,7 @@ enum MapTerrainGenerator {
             guard grid.contains(rr, cc) else { continue }
             let i = grid.idx(rr, cc)
             if lakeMask[i] { continue }
+            if riverCellBlockedByLake(grid: grid, lakeMask: lakeMask, row: rr, col: cc) { continue }
             if own.contains(i) { continue }
             if grid.surface[i] == .more { continue }
             if wouldCrossRiver(riverMask: riverMask, own: own, grid: grid, fromRow: row, fromCol: col, toRow: rr, toCol: cc) {
@@ -1423,11 +1814,13 @@ enum MapTerrainGenerator {
         let frac = min(1, max(0, fraction))
         guard frac > 0 else { return }
         var hosts: [Int] = []
-        for i in 0..<grid.surface.count where grid.surface[i] == .tlo {
-            hosts.append(i)
+        var landN = 0
+        for i in 0..<grid.surface.count {
+            if grid.surface[i] != .more { landN += 1 }
+            if grid.surface[i] == .tlo { hosts.append(i) }
         }
         guard !hosts.isEmpty else { return }
-        let want = max(1, Int((Double(hosts.count) * frac).rounded()))
+        let want = min(hosts.count, max(1, Int((Double(max(1, landN)) * frac).rounded())))
         let nearWant = max(1, Int((Double(want) * 0.72).rounded()))
         let farWant = max(0, want - nearWant)
         let waterDist = distanceField(grid: grid, match: { $0 == .voda || $0 == .mocvara })
@@ -1614,21 +2007,66 @@ enum MapTerrainGenerator {
     ) -> Bool {
         if hasSea, isAdjacentToSea(grid: grid, row: row, col: col) { return true }
         if grid.edgeDistance(row: row, col: col) == 0 { return true }
-        if isAdjacentToLake(grid: grid, lakeMask: lakeMask, row: row, col: col) { return true }
+        if riverEndsAtLakeShore(grid: grid, lakeMask: lakeMask, row: row, col: col) { return true }
         if isAdjacentToForeignRiver(riverMask: riverMask, own: own, grid: grid, row: row, col: col) { return true }
         return false
     }
 
-    private static func isAdjacentToLake(grid: TerrainGrid, lakeMask: [Bool], row: Int, col: Int) -> Bool {
-        for (dr, dc) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            let rr = row + dr, cc = col + dc
-            guard grid.contains(rr, cc) else { continue }
-            if lakeMask[grid.idx(rr, cc)], grid[rr, cc] == .voda { return true }
+    /// Jezero i rijeka ne dijele rub ni kut. Ćelija uz jezero nije rijeka.
+    private static func riverCellBlockedByLake(grid: TerrainGrid, lakeMask: [Bool], row: Int, col: Int) -> Bool {
+        if grid.contains(row, col), lakeMask[grid.idx(row, col)] { return true }
+        return cellTouchesLake(grid: grid, lakeMask: lakeMask, row: row, col: col)
+    }
+
+    private static func cellTouchesLake(grid: TerrainGrid, lakeMask: [Bool], row: Int, col: Int) -> Bool {
+        for dr in -1...1 {
+            for dc in -1...1 {
+                if dr == 0, dc == 0 { continue }
+                let rr = row + dr, cc = col + dc
+                guard grid.contains(rr, cc) else { continue }
+                let j = grid.idx(rr, cc)
+                if lakeMask[j], grid[rr, cc] == .voda { return true }
+            }
         }
         return false
     }
 
-    /// Ako tok stane prije ušća, produži ga do mora, jezera, druge rijeke ili ruba.
+    /// Rijeka smije stati uz jezero samo ako između njih ostane jedna ćelija kopna ili obale.
+    private static func riverEndsAtLakeShore(grid: TerrainGrid, lakeMask: [Bool], row: Int, col: Int) -> Bool {
+        guard !cellTouchesLake(grid: grid, lakeMask: lakeMask, row: row, col: col) else { return false }
+        for dr in -2...2 {
+            for dc in -2...2 {
+                if max(abs(dr), abs(dc)) != 2 { continue }
+                let rr = row + dr, cc = col + dc
+                guard grid.contains(rr, cc) else { continue }
+                let j = grid.idx(rr, cc)
+                if lakeMask[j], grid[rr, cc] == .voda { return true }
+            }
+        }
+        return false
+    }
+
+    /// Makni riječne ćelije koje dijele rub ili kut s jezerom. Između ostaje kopno.
+    private static func separateLakesFromRivers(grid: inout TerrainGrid, lakeMask: [Bool]) {
+        var changed = true
+        var rounds = 0
+        while changed, rounds < 8 {
+            changed = false
+            rounds += 1
+            for r in 0..<grid.rows {
+                for c in 0..<grid.cols {
+                    let i = grid.idx(r, c)
+                    guard grid.surface[i] == .voda, i < lakeMask.count, !lakeMask[i] else { continue }
+                    if cellTouchesLake(grid: grid, lakeMask: lakeMask, row: r, col: c) {
+                        grid.surface[i] = .tlo
+                        changed = true
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ako tok stane prije ušća, produži ga do mora, obale jezera, druge rijeke ili ruba.
     private static func extendRiverIfNeeded(
         grid: inout TerrainGrid,
         lakeMask: [Bool],
@@ -1655,6 +2093,7 @@ enum MapTerrainGenerator {
             let r = index / grid.cols
             let c = index % grid.cols
             if lakeMask[index] { break }
+            if riverCellBlockedByLake(grid: grid, lakeMask: lakeMask, row: r, col: c) { break }
             if riverMask[index] { continue }
             paintRiverCell(grid: &grid, riverMask: &riverMask, row: r, col: c)
             own.insert(index)
@@ -1679,7 +2118,7 @@ enum MapTerrainGenerator {
             let c = index % grid.cols
             if hasSea, isAdjacentToSea(grid: grid, row: r, col: c) { return true }
             if grid.edgeDistance(row: r, col: c) == 0 { return true }
-            if isAdjacentToLake(grid: grid, lakeMask: lakeMask, row: r, col: c) { return true }
+            if riverEndsAtLakeShore(grid: grid, lakeMask: lakeMask, row: r, col: c) { return true }
         }
         return false
     }
@@ -1736,7 +2175,7 @@ enum MapTerrainGenerator {
             if !component.contains(i) {
                 if hasSea, isAdjacentToSea(grid: grid, row: r, col: c) { goal = i; break }
                 if grid.edgeDistance(row: r, col: c) == 0 { goal = i; break }
-                if isAdjacentToLake(grid: grid, lakeMask: lakeMask, row: r, col: c) { goal = i; break }
+                if riverEndsAtLakeShore(grid: grid, lakeMask: lakeMask, row: r, col: c) { goal = i; break }
                 if isAdjacentToForeignRiver(riverMask: riverMask, own: component, grid: grid, row: r, col: c) {
                     goal = i
                     break
@@ -1749,6 +2188,7 @@ enum MapTerrainGenerator {
                 let j = grid.idx(rr, cc)
                 if seen[j] { continue }
                 if lakeMask[j] { continue }
+                if riverCellBlockedByLake(grid: grid, lakeMask: lakeMask, row: rr, col: cc) { continue }
                 if grid.surface[j] == .more { continue }
                 if grid.surface[j] == .mocvara { continue }
                 if riverMask[j], !component.contains(j) {
@@ -2130,11 +2570,10 @@ enum MapTerrainGenerator {
                 let c = i % grid.cols
                 if hasSea, touchesSea8(row: r, col: c) { mouth = true }
                 if grid.edgeDistance(row: r, col: c) == 0 { mouth = true }
-                if isAdjacentToLake(grid: grid, lakeMask: lake, row: r, col: c) { mouth = true }
+                if riverEndsAtLakeShore(grid: grid, lakeMask: lake, row: r, col: c) { mouth = true }
                 for (dr, dc) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
                     let rr = r + dr, cc = c + dc
                     guard grid.contains(rr, cc) else { continue }
-                    if lake[grid.idx(rr, cc)] { mouth = true }
                     let j = grid.idx(rr, cc)
                     guard !seen[j], grid.surface[j] == .voda, !lake[j] else { continue }
                     seen[j] = true

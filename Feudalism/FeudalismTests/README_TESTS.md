@@ -9,7 +9,8 @@
   - `HUDResourceCatalogTests.swift` – sadržaj traka (solo, resources, weapons, food)
   - `ResourceAmountPerTickTests.swift` – hasAny, hasConsumption, equality
   - `CombatTests.swift` – šteta vojnika i kralja, savez ne napada, vojna pobjeda nakon pada kralja
-  - `MapTerrainGeneratorTests.swift` – more na rubu, otoci samo u načinu Otok, jezera i močvare odvojene od mora, rijeka ne ide kroz močvaru, rijeke nisu kratke i završavaju u moru, jezeru, drugoj rijeci ili na rubu, pustinja je jedna cjelina, start je na tlu ili travi, plodno u grupama uz vodu, bez zelenog u pustinji, rijeke vijugaju i ne križaju se, stabla uz zeleno
+  - `MapTerrainGeneratorTests.swift` – more na rubu, otoci samo u načinu Otok, jezera i močvare odvojene od mora, jezero i rijeka se ne dodiruju, rijeka ne ide kroz močvaru, rijeke nisu kratke i završavaju u moru, uz jezero s razmakom, drugoj rijeci ili na rubu, pustinja je jedna cjelina, start je na tlu ili travi, plodno u grupama uz vodu, bez zelenog u pustinji, rijeke vijugaju i ne križaju se, stabla uz zeleno, trstika samo na močvari, vrba uz rijeku i jezero, palma samo na pijesku pustinje ili obale, veći udio kopna smanjuje zemlju, bez močvare nema trstike, šumski klizači staništa mijenjaju sadnju
+  - `RiverPathDraftTimingTests.swift` – nacrt rijeke na 200×200 ostaje ispod pola sekunde i ne diže verziju terena dok nacrt traje
 
 ## Što testirati sljedeće
 

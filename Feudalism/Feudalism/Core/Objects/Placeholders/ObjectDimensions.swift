@@ -42,8 +42,12 @@ enum ObjectDimensions {
     static let fir = ObjectDimension(cellWidth: 2, cellHeight: 2, heightCells: 9)
     /// Čempres: 2×2, visina 10 m.
     static let cypress = ObjectDimension(cellWidth: 2, cellHeight: 2, heightCells: 10)
-    /// Palma: 2×2, visina 8 m.
-    static let palm = ObjectDimension(cellWidth: 2, cellHeight: 2, heightCells: 8)
+    /// Palma: 1×1 da stane na usku pješčanu obalu; visina 8 m.
+    static let palm = ObjectDimension(cellWidth: 1, cellHeight: 1, heightCells: 8)
+    /// Trstika: 1×1 snop, katalog 1 m; mesh ~0.50 m, malo iznad trave. Samo rub močvare.
+    static let reed = ObjectDimension(cellWidth: 1, cellHeight: 1, heightCells: 1)
+    /// Vrba: 2×2, visina 8 m. Kopno uz rijeku i jezero.
+    static let willow = ObjectDimension(cellWidth: 2, cellHeight: 2, heightCells: 8)
     static let rockSmall = ObjectDimension(cellWidth: 1, cellHeight: 1, heightCells: 1)
     static let rockMedium = ObjectDimension(cellWidth: 2, cellHeight: 2, heightCells: 2)
     static let rockLarge = ObjectDimension(cellWidth: 3, cellHeight: 3, heightCells: 4)

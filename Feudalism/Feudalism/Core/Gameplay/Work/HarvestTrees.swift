@@ -11,7 +11,7 @@ import AppKit
 
 enum HarvestTrees {
     static let objectIds: Set<String> = [
-        Tree.objectId, Oak.objectId, Fir.objectId, Cypress.objectId, Palm.objectId
+        Tree.objectId, Oak.objectId, Fir.objectId, Cypress.objectId, Palm.objectId, Willow.objectId
     ]
 
     struct Yield: Equatable {

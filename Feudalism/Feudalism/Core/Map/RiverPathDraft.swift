@@ -23,6 +23,21 @@ struct RiverPathDraft: Equatable {
     /// Polovična širina u ćelijama (područje oko crte).
     var halfWidth: CGFloat
 
+    /// Nacrt iz click-drag ćelija. Kratki potez dobije zadanu duljinu, isto kao `beginRiverPathDraft`.
+    static func fromDrag(pad: PadBrush, row0: Int, col0: Int, row1: Int, col1: Int) -> RiverPathDraft {
+        var r0 = CGFloat(row0) + 0.5
+        var c0 = CGFloat(col0) + 0.5
+        var r1 = CGFloat(row1) + 0.5
+        var c1 = CGFloat(col1) + 0.5
+        if hypot(r1 - r0, c1 - c0) < 1.2 {
+            r1 = r0
+            c1 = c0 + (pad == .rijeka ? 4 : 3)
+        }
+        var draft = fromEndpoints(pad: pad, row0: r0, col0: c0, row1: r1, col1: c1)
+        draft.clamp()
+        return draft
+    }
+
     static func fromEndpoints(
         pad: PadBrush,
         row0: CGFloat, col0: CGFloat,
@@ -193,9 +208,37 @@ struct RiverPathDraft: Equatable {
 
     /// Je li središte ćelije unutar trake rijeke?
     func containsRiverCell(row: Int, col: Int) -> Bool {
+        containsRiverCell(row: row, col: col, center: sampledCenterline(samplesPerSegment: 10))
+    }
+
+    /// Ćelije trake. Središnja crta se uzorkuje jednom, ne po ćeliji.
+    func paintedCells(rows: Int, cols: Int) -> Set<MapCoordinate> {
+        let center = sampledCenterline(samplesPerSegment: 10)
+        guard center.count >= 2, rows > 0, cols > 0 else { return [] }
+        let padRadius = Int(ceil(halfWidth)) + 1
+        let minR = max(0, Int(floor(center.map(\.row).min()!)) - padRadius)
+        let maxR = min(rows - 1, Int(ceil(center.map(\.row).max()!)) + padRadius)
+        let minC = max(0, Int(floor(center.map(\.col).min()!)) - padRadius)
+        let maxC = min(cols - 1, Int(ceil(center.map(\.col).max()!)) + padRadius)
+        guard minR <= maxR, minC <= maxC else { return [] }
+        var painted: Set<MapCoordinate> = []
+        for r in minR...maxR {
+            for c in minC...maxC {
+                if containsRiverCell(row: r, col: c, center: center) {
+                    painted.insert(MapCoordinate(row: r, col: c))
+                }
+            }
+        }
+        return painted
+    }
+
+    private func containsRiverCell(
+        row: Int,
+        col: Int,
+        center: [(row: CGFloat, col: CGFloat)]
+    ) -> Bool {
         let pr = CGFloat(row) + 0.5
         let pc = CGFloat(col) + 0.5
-        let center = sampledCenterline(samplesPerSegment: 10)
         guard center.count >= 2 else { return false }
         var best = CGFloat.greatestFiniteMagnitude
         for i in 0..<(center.count - 1) {

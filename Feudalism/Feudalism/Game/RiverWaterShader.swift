@@ -313,8 +313,8 @@ enum RiverWaterShader {
                                 for dc in -rad...rad {
                                     guard max(abs(dr), abs(dc)) == rad else { continue }
                                     let rr = r + dr, cc = c + dc
-                                    // Jezero: rub mape je presjek korita, ne plitka obala.
-                                    if kind == .lake, rr < 0 || cc < 0 || rr >= h || cc >= w { continue }
+                                    // Jezero i močvara: rub mape je presjek korita, ne plitka obala.
+                                    if (kind == .lake || kind == .swamp), rr < 0 || cc < 0 || rr >= h || cc >= w { continue }
                                     if rr < 0 || cc < 0 || rr >= h || cc >= w || !wet[rr * w + cc] {
                                         minDist = rad
                                         hitShore = true
@@ -323,7 +323,7 @@ enum RiverWaterShader {
                                 }
                             }
                         }
-                        if kind == .lake, !hitShore { minDist = search }
+                        if (kind == .lake || kind == .swamp), !hitShore { minDist = search }
                         let t = Float(minDist) / Float(search)
                         // More ostaje. Rijeka/močvara: plitka obala, dublji kanal. Jezero dublje u sredini.
                         let d: Float

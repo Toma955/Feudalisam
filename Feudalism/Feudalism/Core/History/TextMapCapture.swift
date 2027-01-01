@@ -369,7 +369,7 @@ enum TextMapCapture {
         if id.contains("castle") { return "C" }
         if id.contains("wall") { return "Z" }
         if id.contains("gates") || id.contains("steps") || id.contains("tower") { return "C" }
-        if HarvestTrees.objectIds.contains(objectId) || id.contains("tree") { return "^" }
+        if HarvestTrees.objectIds.contains(objectId) || id.contains("tree") || id.contains("reed") || id.contains("willow") || id.contains("palm") { return "^" }
         if id.contains("rock") { return "S" }
         if id.contains("farm") || id.contains("hive") || id.contains("pig") || id.contains("cow")
             || id.contains("sheep") || id.contains("chicken") || id.contains("corn") || id.contains("hop")

@@ -36,6 +36,8 @@ private let groundLevelY: CGFloat = 0
 private enum SceneHitMask {
     static let general = 1
     static let terrain = 2
+    /// Kontrolne točke nacrta rijeke. Odvojeno od inland vode (maska 1), da hit test ne ide preko cijelog vodenog mesha.
+    static let riverHandle = 4
 }
 
 // MARK: - Terrain texture (procedural, isto kao SpriteKit)
@@ -593,6 +595,7 @@ private func makeHeightTerrainNode(gameMap: GameMap) -> SCNNode {
     node.renderingOrder = -100
     SeaBasin.attach(to: node, gameMap: gameMap)
     InlandWater.attach(to: node, gameMap: gameMap)
+    GrassField.attach(to: node, gameMap: gameMap)
     return node
 }
 
@@ -611,6 +614,9 @@ private func makeProceduralTerrainNode(width: CGFloat, height: CGFloat, terrainT
         planeNode.name = "terrain"
         planeNode.categoryBitMask = SceneHitMask.terrain
         planeNode.renderingOrder = -100
+        if let gameMap {
+            GrassField.attach(to: planeNode, gameMap: gameMap)
+        }
         return planeNode
     }
     let plane = SCNPlane(width: width, height: height)
@@ -621,6 +627,9 @@ private func makeProceduralTerrainNode(width: CGFloat, height: CGFloat, terrainT
     planeNode.name = "terrain"
     planeNode.categoryBitMask = SceneHitMask.terrain
     planeNode.renderingOrder = -100
+    if let gameMap {
+        GrassField.attach(to: planeNode, gameMap: gameMap)
+    }
     return planeNode
 }
 
@@ -727,6 +736,28 @@ private func makeSwordCursor() -> NSCursor {
 private func makeMaceCursor() -> NSCursor {
     guard let src = loadCursorImage(named: "mace_mouse") else { return .arrow }
     return makeCursorImage(from: src, rotate90Clockwise: false)
+}
+
+/// Pravokutnik označavanja preko mape. Ne prima miš — događaje i dalje hvata `SceneKitMapNSView`.
+private final class UnitSelectionBoxView: NSView {
+    var boxRect: NSRect = .zero {
+        didSet { needsDisplay = true }
+    }
+
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard boxRect.width >= 1 || boxRect.height >= 1 else { return }
+        let fill = NSColor(red: 0.25, green: 0.85, blue: 0.35, alpha: 0.16)
+        let stroke = NSColor(red: 0.35, green: 0.95, blue: 0.45, alpha: 0.95)
+        fill.setFill()
+        boxRect.fill()
+        stroke.setStroke()
+        let path = NSBezierPath(rect: boxRect.insetBy(dx: 0.5, dy: 0.5))
+        path.lineWidth = 1.5
+        path.stroke()
+    }
 }
 
 // MARK: - NSView wrapper za SCNView (miš, tipke)
@@ -855,6 +886,15 @@ private final class SceneKitMapNSView: NSView {
     private var markDragged = false
     private var pressMarkCell: (row: Int, col: Int)?
     private var selectionDragging = false
+    /// Zaslonksi pravokutnik dok se lijevim gumbom vuče zona jedinica.
+    private var unitBoxActive = false
+    private var unitBoxStart: NSPoint = .zero
+    private var unitBoxCurrent: NSPoint = .zero
+    fileprivate var selectionBoxView: UnitSelectionBoxView?
+    /// Pravokutnik u koordinatama ovog pogleda, dok traje vučenje.
+    var onUnitSelectionBoxPreview: ((NSRect) -> Void)?
+    /// Puštanje nakon vučenja: jedinice čiji zaslonski otisak siječe pravokutnik.
+    var onUnitSelectionBoxCommit: ((NSRect) -> Void)?
     private var rightPanLocation: NSPoint = .zero
     private var rightPanMoved = false
     /// Podzemlje: lijevi klik ne označava i ne gradi, ravnina tla je na dubini podzemlja.
@@ -874,7 +914,12 @@ private final class SceneKitMapNSView: NSView {
     var isMarkFollowing: Bool { markFollowing }
 
     private var canGroundMark: Bool {
-        !isMapEditor && currentSelectedPlacementObjectId == nil && !isEraseMode && !isCellSelectionMode && !handPanMode
+        !isMapEditor && currentSelectedPlacementObjectId == nil && !isEraseMode && !isCellSelectionMode && !handPanMode && !isTerrainEditMode
+    }
+    /// Lijevi povlak bira jedinice. Ne dira postavljanje, brisanje, editor ni ručni pan.
+    private var canUnitBoxSelect: Bool {
+        canGroundMark && wallLineStartCell == nil && !seaHandleEditing && !riverHandleEditing
+            && editingTransportId == nil && !editingWarehouseRoute
     }
     var onGroundMarkPreview: (((row: Int, col: Int), (row: Int, col: Int))?) -> Void = { _ in }
     var onGroundMarkCommit: ((row: Int, col: Int), (row: Int, col: Int)) -> Void = { _, _ in }
@@ -905,6 +950,7 @@ private final class SceneKitMapNSView: NSView {
         if let sv = scnView, bounds.width > 0, bounds.height > 0 {
             sv.frame = bounds
         }
+        selectionBoxView?.frame = bounds
     }
 
     override func updateTrackingAreas() {
@@ -939,6 +985,9 @@ private final class SceneKitMapNSView: NSView {
             if let origin = markOrigin, let far = markFar {
                 finishGroundMark(origin: origin, far: far)
             }
+        }
+        if groundMarkEnabled, !enabled, unitBoxActive {
+            cancelUnitSelectionBox()
         }
         groundMarkEnabled = enabled
     }
@@ -1010,8 +1059,68 @@ private final class SceneKitMapNSView: NSView {
     }
 
     func dismissGroundMark() {
+        if unitBoxActive {
+            cancelUnitSelectionBox()
+        }
         guard markOrigin != nil || markFollowing else { return }
         clearGroundMark(cancelSelection: true)
+    }
+
+    private var unitSelectionRect: NSRect {
+        NSRect(
+            x: min(unitBoxStart.x, unitBoxCurrent.x),
+            y: min(unitBoxStart.y, unitBoxCurrent.y),
+            width: abs(unitBoxCurrent.x - unitBoxStart.x),
+            height: abs(unitBoxCurrent.y - unitBoxStart.y)
+        )
+    }
+
+    private func beginUnitSelectionBox(at loc: NSPoint) {
+        unitBoxActive = true
+        unitBoxStart = mouseDownLocation
+        unitBoxCurrent = loc
+        pendingClickCell = nil
+        pendingVertexDot = nil
+        pendingCastleClick = false
+        pendingMoveOrder = nil
+        isPanning = false
+        if markOrigin != nil || markFollowing {
+            clearGroundMark(cancelSelection: false)
+        }
+        onGroundMarkDraftStarted()
+        showUnitSelectionBox()
+        onUnitSelectionBoxPreview?(unitSelectionRect)
+    }
+
+    private func updateUnitSelectionBox(to loc: NSPoint) {
+        guard unitBoxActive else { return }
+        unitBoxCurrent = loc
+        showUnitSelectionBox()
+        onUnitSelectionBoxPreview?(unitSelectionRect)
+    }
+
+    private func showUnitSelectionBox() {
+        selectionBoxView?.boxRect = unitSelectionRect
+        selectionBoxView?.isHidden = false
+    }
+
+    private func hideUnitSelectionBox() {
+        selectionBoxView?.boxRect = .zero
+        selectionBoxView?.isHidden = true
+    }
+
+    private func finishUnitSelectionBox() {
+        let rect = unitSelectionRect
+        unitBoxActive = false
+        hideUnitSelectionBox()
+        onUnitSelectionBoxCommit?(rect)
+    }
+
+    private func cancelUnitSelectionBox() {
+        guard unitBoxActive else { return }
+        unitBoxActive = false
+        hideUnitSelectionBox()
+        onGroundMarkCancelled()
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -1271,6 +1380,7 @@ private final class SceneKitMapNSView: NSView {
                     self.pendingVertexDot = nil
                     self.pendingCastleClick = false
                     self.clearWallLineDraft()
+                    if self.unitBoxActive { self.cancelUnitSelectionBox() }
                     if self.markOrigin != nil { self.clearGroundMark() }
                     self.onRightClick?()
                 }
@@ -1344,6 +1454,7 @@ private final class SceneKitMapNSView: NSView {
         if let fr = window?.firstResponder, fr is NSTextView || fr is NSTextField { return false }
         switch event.keyCode {
         case 53:
+            if unitBoxActive { cancelUnitSelectionBox() }
             if markOrigin != nil { clearGroundMark() }
             onRightClick?()
             return true
@@ -1488,7 +1599,7 @@ private final class SceneKitMapNSView: NSView {
         guard sv.bounds.contains(hitPointInView) else { return nil }
         let hits = sv.hitTest(hitPointInView, options: [
             .searchMode: SCNHitTestSearchMode.all.rawValue,
-            .categoryBitMask: 1
+            .categoryBitMask: SceneHitMask.riverHandle
         ])
         var vertexHit: (RiverPathHandleKind, Int)?
         for hit in hits {
@@ -1643,26 +1754,13 @@ private final class SceneKitMapNSView: NSView {
             pendingMoveOrder = cell
             return
         }
-        if canGroundMark, wallLineStartCell == nil, let cell = groundCell(at: lastPanLocation) {
-            if markFollowing, let origin = markOrigin {
-                pendingClickCell = nil
-                pendingVertexDot = nil
-                pendingCastleClick = false
-                finishGroundMark(origin: origin, far: cell)
-                return
-            }
-            if !castleHit(at: lastPanLocation), hasPlacementAt?(cell.row, cell.col) != true {
-                markOrigin = cell
-                markFar = cell
-                markFollowing = true
-                pendingClickCell = nil
-                pendingVertexDot = nil
-                pendingCastleClick = false
-                onGroundMarkDraftStarted()
-                onGroundMarkPreview((cell, cell))
-                markDragged = false
-                return
-            }
+        // Klik bez povlačenja ide postojećim putem. Zona jedinica počinje tek kad povlačenje prijeđe prag.
+        if markFollowing, let origin = markOrigin, let cell = groundCell(at: lastPanLocation) {
+            pendingClickCell = nil
+            pendingVertexDot = nil
+            pendingCastleClick = false
+            finishGroundMark(origin: origin, far: cell)
+            return
         }
         if isPanning { return }
         if let vertex = vertexDotHit(at: lastPanLocation) {
@@ -1712,6 +1810,9 @@ private final class SceneKitMapNSView: NSView {
         pendingVertexDot = nil
         pendingCastleClick = false
         clearWallLineDraft()
+        if unitBoxActive {
+            cancelUnitSelectionBox()
+        }
         if markOrigin != nil {
             clearGroundMark()
         }
@@ -1749,20 +1850,22 @@ private final class SceneKitMapNSView: NSView {
             lastPanLocation = loc
             return
         }
-        if let start = pendingMoveOrder {
+        if unitBoxActive {
+            updateUnitSelectionBox(to: loc)
+            lastPanLocation = loc
+            return
+        }
+        if canUnitBoxSelect, terrainPaintOrigin == nil, !riverHandleEditing, !isTerrainEditMode {
             let dist = hypot(loc.x - mouseDownLocation.x, loc.y - mouseDownLocation.y)
             if dist > Self.clickDragThreshold {
-                pendingMoveOrder = nil
-                markOrigin = start
-                markFar = start
-                markFollowing = true
-                onGroundMarkDraftStarted()
-                onGroundMarkPreview((start, start))
-                markDragged = true
-                updateGroundMarkFar(at: loc)
+                beginUnitSelectionBox(at: loc)
                 lastPanLocation = loc
                 return
             }
+        }
+        if pendingMoveOrder != nil {
+            lastPanLocation = loc
+            return
         }
         if markFollowing {
             pendingClickCell = nil
@@ -1781,8 +1884,11 @@ private final class SceneKitMapNSView: NSView {
                 pendingClickCell = nil
             }
             if let cell = groundCell(at: loc) {
+                let sameFar = terrainPaintFar?.row == cell.row && terrainPaintFar?.col == cell.col
                 terrainPaintFar = cell
-                onTerrainPaintPreview?(origin.row, origin.col, cell.row, cell.col)
+                if !sameFar {
+                    onTerrainPaintPreview?(origin.row, origin.col, cell.row, cell.col)
+                }
             }
             lastPanLocation = loc
             return
@@ -1853,6 +1959,16 @@ private final class SceneKitMapNSView: NSView {
         if event.buttonNumber == 0, draggingTransportCorner != nil {
             draggingTransportCorner = nil
             pendingClickCell = nil
+            return
+        }
+        if event.buttonNumber == 0, unitBoxActive {
+            let loc = convert(event.locationInWindow, from: nil)
+            updateUnitSelectionBox(to: loc)
+            finishUnitSelectionBox()
+            pendingClickCell = nil
+            pendingVertexDot = nil
+            pendingCastleClick = false
+            pendingMoveOrder = nil
             return
         }
         if event.buttonNumber == 0, markFollowing {
@@ -2948,7 +3064,7 @@ private func addRiverPathDraftOverlay(
         sphere.materials = [mat]
         let node = SCNNode(geometry: sphere)
         node.name = handle.nodeName
-        node.categoryBitMask = 1
+        node.categoryBitMask = SceneHitMask.riverHandle
         node.renderingOrder = 950
         let (x, z) = xz(handle.row, handle.col)
         node.position = SCNVector3(x, lineY, z)
@@ -3180,6 +3296,8 @@ struct SceneKitMapView: NSViewRepresentable {
     var onTerrainPaintCommit: ((Int, Int, Int, Int) -> Void)? = nil
     /// Kad true, overlay označenog područja je more-plav (alat More).
     var terrainPaintSeaPreview: Bool = false
+    /// Rijeka / jezero / močvara: preview je linija nacrta, ne pravokutnik svih ćelija.
+    var terrainPaintWaterPathPad: PadBrush? = nil
     /// Map Editor – mod „Odabir ćelija”: klik uključuje/isključuje ćeliju u označene (toggle).
     var onCellSelectionToggle: ((Int, Int) -> Void)? = nil
     /// Map Editor – mod „Odabir ćelija”: klik označuje/uklanja jednu ćeliju (precizno).
@@ -3390,6 +3508,12 @@ struct SceneKitMapView: NSViewRepresentable {
             scnView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
         ])
         container.scnView = scnView
+        let selectionBox = UnitSelectionBoxView(frame: container.bounds)
+        selectionBox.autoresizingMask = [.width, .height]
+        selectionBox.wantsLayer = true
+        selectionBox.isHidden = true
+        container.addSubview(selectionBox, positioned: .above, relativeTo: scnView)
+        container.selectionBoxView = selectionBox
         NotificationCenter.default.addObserver(container, selector: #selector(SceneKitMapNSView.stopScene), name: .feudalismStopMapScene, object: nil)
 
         scnView.wantsLayer = true
@@ -3810,8 +3934,15 @@ struct SceneKitMapView: NSViewRepresentable {
             var s = gameState.mapCameraSettings
             let h = SceneKitMapView.cameraBaseHeight / max(s.currentZoom, 0.01)
             let metersPerPixel = h / 350 * CGFloat(gameState.cameraSensitivity)
-            s.panOffset.x -= delta.x * metersPerPixel
-            s.panOffset.y -= delta.y * metersPerPixel
+            // Screen deltas match world X/Z only while the camera faces north (mapRotation 0).
+            // Rotate them by yaw so trackpad right/left and forward/back stay on the camera axes.
+            let yaw = s.mapRotation
+            let cosY = cos(yaw)
+            let sinY = sin(yaw)
+            let worldDX = delta.x * cosY - delta.y * sinY
+            let worldDZ = delta.x * sinY + delta.y * cosY
+            s.panOffset.x -= worldDX * metersPerPixel
+            s.panOffset.y -= worldDZ * metersPerPixel
             gameState.setMapCameraSettingsSilent(s)
         }
         container.onZoomDelta = { [gameState] delta in
@@ -3944,6 +4075,7 @@ struct SceneKitMapView: NSViewRepresentable {
         coord.onTerrainAddBrushSelection = onTerrainAddBrushSelection
         coord.onCellSelectionToggle = onCellSelectionToggle
         coord.terrainPaintSeaPreview = terrainPaintSeaPreview
+        coord.terrainPaintWaterPathPad = terrainPaintWaterPathPad
         container.isTerrainEditMode = isTerrainEditMode
         wireTerrainPaintDrag(container: container, coord: coord, gameState: gameState)
         wireSeaHandleDrag(container: container, coord: coord, gameState: gameState)
@@ -4152,10 +4284,23 @@ struct SceneKitMapView: NSViewRepresentable {
         let onCommit = onTerrainPaintCommit
         container.onTerrainPaintPreview = { [weak coord] r0, c0, r1, c1 in
             guard let coord, let overlay = coord.cellSelectionOverlayNode else { return }
+            // Dok vučeš, sakrij zeleni brush ghost da se vidi nacrt.
+            coord.brushPreviewOverlayNode?.isHidden = true
+            if let pad = coord.terrainPaintWaterPathPad {
+                coord.terrainPaintPreviewCells = nil
+                let draft = RiverPathDraft.fromDrag(pad: pad, row0: r0, col0: c0, row1: r1, col1: c1)
+                refreshCellSelectionOverlay(
+                    overlayNode: overlay,
+                    selectedCells: [],
+                    gameMap: gameState.gameMap,
+                    rows: coord.mapRows,
+                    cols: coord.mapCols,
+                    riverDraft: draft
+                )
+                return
+            }
             let cells = Set(gameState.cellsInRectangle(row0: r0, col0: c0, row1: r1, col1: c1))
             coord.terrainPaintPreviewCells = cells
-            // Dok vučeš pravokutnik, sakrij zeleni brush ghost da se vidi plavo područje.
-            coord.brushPreviewOverlayNode?.isHidden = true
             refreshCellSelectionOverlay(
                 overlayNode: overlay,
                 selectedCells: cells,
@@ -4189,6 +4334,7 @@ struct SceneKitMapView: NSViewRepresentable {
         coord.onTerrainAddBrushSelection = onTerrainAddBrushSelection
         coord.onCellSelectionToggle = onCellSelectionToggle
         coord.terrainPaintSeaPreview = terrainPaintSeaPreview
+        coord.terrainPaintWaterPathPad = terrainPaintWaterPathPad
         container.isTerrainEditMode = isTerrainEditMode
         wireTerrainPaintDrag(container: container, coord: coord, gameState: gameState)
         wireSeaHandleDrag(container: container, coord: coord, gameState: gameState)
@@ -4355,6 +4501,9 @@ struct SceneKitMapView: NSViewRepresentable {
             || padVersion != coord.lastTerrainPadVersion
         if placeVersion != coord.lastTerrainPlacementVersion {
             coord.lastTerrainPlacementVersion = placeVersion
+            if let scene = coord.scene, let terrain = findTerrainInHierarchy(scene.rootNode) {
+                GrassField.attach(to: terrain, gameMap: gameState.gameMap)
+            }
         }
         if terrainNeedsRebuild {
             coord.lastTerrainHeightsChecksum = terrainChecksum
@@ -4369,13 +4518,17 @@ struct SceneKitMapView: NSViewRepresentable {
             terrain.geometry = newGeo
             terrain.categoryBitMask = SceneHitMask.terrain
             // Gotovo / commit: korito + Metal voda. Tijekom nacrta ostaje editor overlay.
-            if gameState.mapEditorState?.seaSurfaceDraft == nil {
-                SeaBasin.attach(to: terrain, gameMap: gameState.gameMap)
-                InlandWater.attach(to: terrain, gameMap: gameState.gameMap)
-            } else {
+            // Nacrt rijeke ne smije micati ni ponovo slagati InlandWater — na 200×200 to traje više sekundi.
+            let seaDraftActive = gameState.mapEditorState?.seaSurfaceDraft != nil
+            let riverDraftActive = gameState.mapEditorState?.riverPathDraft != nil
+            if seaDraftActive {
                 terrain.childNode(withName: "seaBasin", recursively: false)?.removeFromParentNode()
                 terrain.childNode(withName: "inlandWater", recursively: false)?.removeFromParentNode()
+            } else if !riverDraftActive {
+                SeaBasin.attach(to: terrain, gameMap: gameState.gameMap)
+                InlandWater.attach(to: terrain, gameMap: gameState.gameMap)
             }
+            GrassField.attach(to: terrain, gameMap: gameState.gameMap)
         }
 
         // Map Editor – overlay: dok traje drag, SceneKit callback već crta preview (ne prepisuj).
@@ -5481,6 +5634,81 @@ struct SceneKitMapView: NSViewRepresentable {
         SCNTransaction.commit()
     }
 
+    /// Jedinice čiji zaslonski otisak (stopala–glava) siječe pravokutnik. Samo igračeva vojska, specijalisti i kralj.
+    private func markedPeople(
+        inScreenRect rect: NSRect,
+        scnView: SCNView,
+        container: NSView,
+        gameState: GameState
+    ) -> [MarkedPerson] {
+        guard let seat = gameState.playerSeat else { return [] }
+        let rows = gameState.gameMap.rows
+        let cols = gameState.gameMap.cols
+        let cell = MapScale.worldUnitsPerMapCell
+        let halfW = MapScale.worldWidth(cols: cols) / 2
+        let halfH = MapScale.worldHeight(rows: rows) / 2
+        let hitRect = rect.insetBy(dx: -2, dy: -2)
+        let viewLayer: MapLayer = gameState.isUndergroundView ? .underground : .surface
+
+        func screenPoint(_ world: SCNVector3) -> NSPoint? {
+            let projected = scnView.projectPoint(world)
+            let z = CGFloat(projected.z)
+            guard z >= 0, z <= 1 else { return nil }
+            return container.convert(NSPoint(x: CGFloat(projected.x), y: CGFloat(projected.y)), from: scnView)
+        }
+
+        func footprintHits(row: Double, col: Double, y: CGFloat, height: CGFloat) -> Bool {
+            let x = CGFloat(col) * cell - halfW + cell / 2
+            let z = CGFloat(row) * cell - halfH + cell / 2
+            guard let feet = screenPoint(SCNVector3(x, y, z)),
+                  let head = screenPoint(SCNVector3(x, y + height, z)) else { return false }
+            let body = NSRect(
+                x: min(feet.x, head.x) - 8,
+                y: min(feet.y, head.y) - 4,
+                width: abs(head.x - feet.x) + 16,
+                height: abs(head.y - feet.y) + 8
+            )
+            return hitRect.intersects(body)
+        }
+
+        var marked: [MarkedPerson] = []
+        if !gameState.isUndergroundView, seat.kingAlive {
+            let ground = gameState.gameMap.vertexHeightAt(
+                vertexRow: Int(seat.kingRow.rounded()),
+                vertexCol: Int(seat.kingCol.rounded())
+            )
+            if footprintHits(row: seat.kingRow, col: seat.kingCol, y: ground, height: 1.8) {
+                marked.append(MarkedPerson(id: MarkedPerson.kingId(seat.id), name: "Kralj", colorHex: seat.colorHex))
+            }
+        }
+        for person in gameState.people.people where person.canBeMarked
+            && person.factionId == seat.id
+            && person.layer == viewLayer
+            && person.isVisible {
+            let y: CGFloat
+            if person.layer == .underground {
+                y = -Underground.depthMeters
+            } else {
+                let ground = gameState.gameMap.vertexHeightAt(
+                    vertexRow: Int(person.row.rounded()),
+                    vertexCol: Int(person.col.rounded())
+                )
+                let elev: CGFloat = person.role == .soldier
+                    ? CastleWalk.walkElevation(
+                        state: gameState,
+                        row: Int(person.row.rounded()),
+                        col: Int(person.col.rounded())
+                    )
+                    : 0
+                y = ground + elev
+            }
+            if footprintHits(row: person.row, col: person.col, y: y, height: 1.7) {
+                marked.append(MarkedPerson(id: person.id, name: person.displayName, colorHex: person.colorHex))
+            }
+        }
+        return marked
+    }
+
     private func bindGroundMark(container: SceneKitMapNSView, coord: Coordinator) {
         container.onGroundMarkPreview = { [gameState] pair in
             // Zelena ploha samo dok se vuče / crtа oznaka.
@@ -5549,6 +5777,27 @@ struct SceneKitMapView: NSViewRepresentable {
             && !isTerrainEditMode
             && !isCellSelectionMode
         container.setGroundMarkEnabled(enabled)
+        container.onUnitSelectionBoxPreview = { [weak container, gameState] rect in
+            guard let container, let scnView = container.scnView else { return }
+            gameState.groundMark = nil
+            gameState.moveOrderMarker = nil
+            gameState.markedPeople = markedPeople(
+                inScreenRect: rect,
+                scnView: scnView,
+                container: container,
+                gameState: gameState
+            )
+        }
+        container.onUnitSelectionBoxCommit = { [weak container, gameState] rect in
+            guard let container, let scnView = container.scnView else { return }
+            gameState.groundMark = nil
+            gameState.markedPeople = markedPeople(
+                inScreenRect: rect,
+                scnView: scnView,
+                container: container,
+                gameState: gameState
+            )
+        }
         container.hasMarkedSoldiers = { [gameState] in
             gameState.markedPeople.contains {
                 $0.isKing || gameState.people.person(id: $0.id)?.canBeMarked == true
@@ -5640,6 +5889,7 @@ struct SceneKitMapView: NSViewRepresentable {
         var onTerrainAddBrushSelection: ((Int, Int) -> Void)?
         var onCellSelectionToggle: ((Int, Int) -> Void)?
         var terrainPaintSeaPreview: Bool = false
+        var terrainPaintWaterPathPad: PadBrush?
         /// Live click-drag preview (SceneKit-only, bez GameState publish).
         var terrainPaintPreviewCells: Set<MapCoordinate>?
         /// Live nacrt mora dok se vuče kontrolna točka.

@@ -68,7 +68,8 @@ struct MapTerrainGeneratorTests {
             MapTerrainGenerator.applyDecorations(to: map, params: params)
             var trees = 0
             var nearFertile = 0
-            for placement in map.placements {
+            let forestIds: Set<String> = [Tree.objectId, Oak.objectId, Fir.objectId, Cypress.objectId]
+            for placement in map.placements where forestIds.contains(placement.objectId) {
                 trees += 1
                 let coord = MapCoordinate(row: placement.row, col: placement.col)
                 if map.cell(row: coord.row, col: coord.col)?.povrsina == .plodna {
@@ -256,6 +257,292 @@ struct MapTerrainGeneratorTests {
         }
     }
 
+    @Test("reeds, willows, and palms stay on their habitats")
+    func habitatPlantsStayOnTerrain() {
+        var params = MapGenerationParams.default
+        params.seed = 2027
+        params.rivers = 5
+        params.lakes = 0.08
+        params.swamps = 0.12
+        params.desert = 0.12
+        params.sea = 0.28
+        params.syncLandSeaFromSea()
+        let generated = MapTerrainGenerator.generate(rows: 80, cols: 80, params: params)
+        let map = GameMap(rows: 80, cols: 80, cells: generated.cells, vertexHeights: generated.vertexHeights)
+        MapTerrainGenerator.applyDecorations(to: map, params: params)
+
+        var reeds = 0
+        var willows = 0
+        var palms = 0
+        var coastPalms = 0
+        var desertPalms = 0
+        var reedCells: Set<MapCoordinate> = []
+        for placement in map.placements {
+            if placement.objectId == Reed.objectId {
+                reeds += 1
+                #expect(BuildRules.reedFootprintFits(
+                    row: placement.row, col: placement.col,
+                    width: placement.width, height: placement.height, map: map
+                ))
+                for coord in placement.coveredCoordinates() {
+                    reedCells.insert(coord)
+                    let surface = map.cell(row: coord.row, col: coord.col)?.povrsina
+                    #expect(surface == .mocvara)
+                    #expect(surface != .trava)
+                    #expect(surface != .tlo)
+                    #expect(surface != .plodna)
+                    #expect(surface != .voda)
+                    #expect(surface != .more)
+                    #expect(BuildRules.swampCellIsEdge(row: coord.row, col: coord.col, map: map))
+                }
+            } else if placement.objectId == Willow.objectId {
+                willows += 1
+                #expect(BuildRules.willowFootprintFits(
+                    row: placement.row, col: placement.col,
+                    width: placement.width, height: placement.height, map: map
+                ))
+                for coord in placement.coveredCoordinates() {
+                    let surface = map.cell(row: coord.row, col: coord.col)?.povrsina
+                    #expect(surface != .pustinja)
+                    #expect(surface != .voda)
+                    #expect(surface != .more)
+                    #expect(surface != .mocvara)
+                }
+            } else if placement.objectId == Palm.objectId {
+                palms += 1
+                var sawCoast = false
+                var sawDesert = false
+                for coord in placement.coveredCoordinates() {
+                    let surface = map.cell(row: coord.row, col: coord.col)?.povrsina
+                    #expect(surface == .pustinja || surface == .obala)
+                    #expect(surface != .trava)
+                    #expect(surface != .tlo)
+                    #expect(surface != .plodna)
+                    if surface == .obala { sawCoast = true }
+                    if surface == .pustinja { sawDesert = true }
+                }
+                if sawCoast { coastPalms += 1 }
+                if sawDesert { desertPalms += 1 }
+            }
+        }
+        var swampEdgeCells = 0
+        var interiorSwampCells = 0
+        var reedsOnEdge = 0
+        for r in 0..<80 {
+            for c in 0..<80 {
+                guard map.cell(row: r, col: c)?.povrsina == .mocvara else { continue }
+                let coord = MapCoordinate(row: r, col: c)
+                if BuildRules.swampCellIsEdge(row: r, col: c, map: map) {
+                    swampEdgeCells += 1
+                    if reedCells.contains(coord) { reedsOnEdge += 1 }
+                } else {
+                    interiorSwampCells += 1
+                    #expect(!reedCells.contains(coord))
+                    #expect(map.placement(at: coord)?.objectId != Reed.objectId)
+                }
+            }
+        }
+        #expect(reeds > 0)
+        #expect(swampEdgeCells > 0)
+        #expect(reedsOnEdge > 0)
+        #expect(interiorSwampCells > 0)
+        #expect(willows > 0)
+        #expect(palms > 0)
+        #expect(coastPalms > 0)
+        #expect(desertPalms > 0)
+    }
+
+    @Test("raising a land feature reduces earth and keeps the sea-land tradeoff")
+    func raisingLandFeatureReducesEarth() {
+        var base = MapGenerationParams.default
+        base.seed = 42
+        base.lakes = 0.04
+        base.fertile = 0.08
+        base.iron = 0.02
+        base.stone = 0.02
+        base.swamps = 0.04
+        base.desert = 0.04
+        base.rivers = 2
+        base.syncLandSeaFromLand()
+        let earthBefore = base.earthShare
+        #expect(abs((base.landMass + base.sea) - 1) < 0.000_1)
+
+        var moreFertile = base
+        moreFertile.setLandShare(.fertile, 0.28)
+        #expect(moreFertile.earthShare < earthBefore)
+        #expect(moreFertile.fertile > base.fertile)
+        #expect(abs((moreFertile.landMass + moreFertile.sea) - 1) < 0.000_1)
+
+        var moreLakes = base
+        moreLakes.setLandShare(.lakes, 0.16)
+        #expect(moreLakes.earthShare < earthBefore)
+
+        var moreRivers = base
+        moreRivers.setRiverCount(8)
+        #expect(moreRivers.earthShare < earthBefore)
+
+        var moreSea = base
+        moreSea.sea = 0.45
+        moreSea.syncLandSeaFromSea()
+        #expect(moreSea.landMass < base.landMass)
+        #expect(abs((moreSea.landMass + moreSea.sea) - 1) < 0.000_1)
+
+        var crowded = base
+        crowded.setLandShare(.fertile, 0.40)
+        crowded.setLandShare(.lakes, 0.40)
+        crowded.setLandShare(.stone, 0.40)
+        crowded.setLandShare(.iron, 0.40)
+        #expect(crowded.claimedLandShare <= 1.000_1)
+        #expect(crowded.earthShare >= 0)
+
+        func earthCells(_ params: MapGenerationParams) -> (earth: Int, land: Int, sea: Int) {
+            let generated = MapTerrainGenerator.generate(rows: 72, cols: 72, params: params)
+            let map = GameMap(rows: 72, cols: 72, cells: generated.cells, vertexHeights: generated.vertexHeights)
+            MapTerrainGenerator.applyDecorations(to: map, params: params)
+            var earth = 0
+            var land = 0
+            var sea = 0
+            for r in 0..<72 {
+                for c in 0..<72 {
+                    let surface = map.cell(row: r, col: c)?.povrsina
+                    if surface == .more {
+                        sea += 1
+                    } else {
+                        land += 1
+                        if surface == .tlo || surface == .trava { earth += 1 }
+                    }
+                }
+            }
+            return (earth, land, sea)
+        }
+
+        let low = earthCells(base)
+        let highFertile = earthCells(moreFertile)
+        let highLakes = earthCells(moreLakes)
+        let highRivers = earthCells(moreRivers)
+        #expect(highFertile.earth < low.earth)
+        #expect(highLakes.earth < low.earth)
+        #expect(highRivers.earth < low.earth)
+        #expect(highFertile.land == low.land)
+        #expect(highLakes.sea == low.sea)
+    }
+
+    @Test("missing swamp hides reeds and places none")
+    func missingSwampHidesReeds() {
+        var params = MapGenerationParams.default
+        params.seed = 2027
+        params.swamps = 0
+        params.forest = 0.55
+        params.rivers = 5
+        params.lakes = 0.08
+        params.desert = 0.12
+        params.sea = 0.28
+        params.syncLandSeaFromSea()
+        #expect(!params.hasSwamp)
+        #expect(!params.showsReedSlider)
+        #expect(params.showsWillowSlider)
+        #expect(params.showsPalmSlider)
+        #expect(params.showsTreesBySeaSlider)
+
+        var noForest = params
+        noForest.swamps = 0.12
+        noForest.forest = 0
+        #expect(!noForest.forestHabitatsVisible)
+        #expect(!noForest.showsReedSlider)
+
+        var noSea = params
+        noSea.sea = 0
+        noSea.syncLandSeaFromSea()
+        noSea.desert = 0
+        noSea.rivers = 0
+        noSea.lakes = 0
+        noSea.fertile = 0
+        #expect(!noSea.showsTreesBySeaSlider)
+        #expect(!noSea.showsPalmSlider)
+        #expect(!noSea.showsWillowSlider)
+        #expect(!noSea.showsFarmlandTreeSlider)
+        #expect(!noSea.showsReedSlider)
+
+        let generated = MapTerrainGenerator.generate(rows: 80, cols: 80, params: params)
+        let map = GameMap(rows: 80, cols: 80, cells: generated.cells, vertexHeights: generated.vertexHeights)
+        MapTerrainGenerator.applyDecorations(to: map, params: params)
+        var swamp = 0
+        var reeds = 0
+        for r in 0..<80 {
+            for c in 0..<80 {
+                if map.cell(row: r, col: c)?.povrsina == .mocvara { swamp += 1 }
+            }
+        }
+        for placement in map.placements where placement.objectId == Reed.objectId {
+            reeds += 1
+        }
+        #expect(swamp == 0)
+        #expect(reeds == 0)
+        #expect(!MapTerrainGenerator.mapHasSwamp(map))
+    }
+
+    @Test("forest habitat sliders change placement on the generated map")
+    func forestHabitatSlidersControlPlacement() {
+        var low = MapGenerationParams.default
+        low.seed = 2027
+        low.rivers = 5
+        low.lakes = 0.08
+        low.swamps = 0.12
+        low.desert = 0.12
+        low.fertile = 0.22
+        low.sea = 0.28
+        low.syncLandSeaFromSea()
+        low.forest = 0.55
+        low.reedsInSwamp = 0.08
+        low.treesByWater = 0.06
+        low.treesOnSand = 0.06
+        low.treesOnFarmland = 0.06
+        low.treesBySea = 0.06
+
+        var high = low
+        high.reedsInSwamp = 0.70
+        high.treesByWater = 0.55
+        high.treesOnSand = 0.40
+        high.treesOnFarmland = 0.55
+        high.treesBySea = 0.40
+
+        func counts(_ params: MapGenerationParams) -> (reeds: Int, willows: Int, palms: Int, farmlandTrees: Int, seaTrees: Int) {
+            let generated = MapTerrainGenerator.generate(rows: 80, cols: 80, params: params)
+            let map = GameMap(rows: 80, cols: 80, cells: generated.cells, vertexHeights: generated.vertexHeights)
+            MapTerrainGenerator.applyDecorations(to: map, params: params)
+            var reeds = 0, willows = 0, palms = 0, farmlandTrees = 0, seaTrees = 0
+            let treeIds: Set<String> = [Tree.objectId, Oak.objectId, Fir.objectId, Cypress.objectId]
+            for placement in map.placements {
+                if placement.objectId == Reed.objectId { reeds += 1 }
+                if placement.objectId == Willow.objectId { willows += 1 }
+                if placement.objectId == Palm.objectId { palms += 1 }
+                if treeIds.contains(placement.objectId) {
+                    let coord = MapCoordinate(row: placement.row, col: placement.col)
+                    if map.cell(row: coord.row, col: coord.col)?.povrsina == .plodna {
+                        farmlandTrees += 1
+                    }
+                    var nearSea = false
+                    for dr in -5...5 where !nearSea {
+                        for dc in -5...5 {
+                            let s = map.cell(row: coord.row + dr, col: coord.col + dc)?.povrsina
+                            if s == .more || s == .obala { nearSea = true; break }
+                        }
+                    }
+                    if nearSea { seaTrees += 1 }
+                }
+            }
+            return (reeds, willows, palms, farmlandTrees, seaTrees)
+        }
+
+        let lowCounts = counts(low)
+        let highCounts = counts(high)
+        #expect(highCounts.reeds > lowCounts.reeds)
+        #expect(highCounts.willows > lowCounts.willows)
+        #expect(highCounts.palms > lowCounts.palms)
+        #expect(highCounts.farmlandTrees >= lowCounts.farmlandTrees)
+        #expect(highCounts.seaTrees >= lowCounts.seaTrees)
+    }
+
     @Test("rivers meander, stay long, and do not cross")
     func riversMeanderWithoutCrossing() {
         var params = MapGenerationParams.default
@@ -269,6 +556,30 @@ struct MapTerrainGeneratorTests {
         #expect(stats.riverCrossings == 0)
         #expect(stats.riverTurnShare >= 0.12)
         #expect(stats.longestRiverChannelRun <= 12)
+    }
+
+    @Test("lake cells never share an edge or corner with a river cell")
+    func lakesDoNotTouchRivers() {
+        var sawLake = false
+        var sawRiver = false
+        for seed: UInt64 in [11, 42, 55, 88, 123, 2027] {
+            var params = MapGenerationParams.default
+            params.seed = seed
+            params.rivers = 8
+            params.lakes = 0.08
+            params.swamps = 0.06
+            let generated = MapTerrainGenerator.generate(rows: 80, cols: 80, params: params)
+            let stats = MapStats(cells: generated.cells, rows: 80, cols: 80)
+            #expect(stats.lakeRiverTouchCount == 0)
+            #expect(stats.lakeCellsTouchingSea == 0)
+            #expect(stats.riverWithoutMouthCount == 0)
+            #expect(stats.shortRiverCount == 0)
+            #expect(stats.riverCrossings == 0)
+            if stats.classifiedLakeCount > 0 { sawLake = true }
+            if stats.riverWaterCount > 0 { sawRiver = true }
+        }
+        #expect(sawLake)
+        #expect(sawRiver)
     }
 }
 
@@ -297,6 +608,8 @@ private struct MapStats {
     var desertCount = 0
     var desertComponents = 0
     var smallDesertSpeckCount = 0
+    var classifiedLakeCount = 0
+    var lakeRiverTouchCount = 0
 
     init(cells: [String: MapCell], rows: Int, cols: Int) {
         func surface(_ r: Int, _ c: Int) -> PovrsinaType? {
@@ -555,6 +868,8 @@ private struct MapStats {
 
         measureRiverSwampFlow(surface: surface, rows: rows, cols: cols)
         classifiedLake = lakeMask(surface: surface, rows: rows, cols: cols)
+        classifiedLakeCount = classifiedLake.filter { $0 }.count
+        measureLakeRiverTouches(surface: surface, rows: rows, cols: cols)
         measureRiverMouths(surface: surface, rows: rows, cols: cols)
         measureDesertComponents(surface: surface, rows: rows, cols: cols)
     }
@@ -634,6 +949,47 @@ private struct MapStats {
         return classifiedLake[row * cols + col]
     }
 
+    /// Dodir: jezero i rijeka dijele rub ili kut.
+    private mutating func measureLakeRiverTouches(
+        surface: (Int, Int) -> PovrsinaType?,
+        rows: Int,
+        cols: Int
+    ) {
+        for r in 0..<rows {
+            for c in 0..<cols {
+                guard surface(r, c) == .voda, !classifiedLakeCell(row: r, col: c, cols: cols, rows: rows) else { continue }
+                var touches = false
+                for dr in -1...1 where !touches {
+                    for dc in -1...1 {
+                        if dr == 0, dc == 0 { continue }
+                        if classifiedLakeCell(row: r + dr, col: c + dc, cols: cols, rows: rows) {
+                            touches = true
+                            break
+                        }
+                    }
+                }
+                if touches { lakeRiverTouchCount += 1 }
+            }
+        }
+    }
+
+    /// Rijeka završava uz jezero kad je od njega dijeli jedna ćelija, bez ruba i bez kuta.
+    private func riverEndsAtLakeShore(row: Int, col: Int, cols: Int, rows: Int) -> Bool {
+        for dr in -1...1 {
+            for dc in -1...1 {
+                if dr == 0, dc == 0 { continue }
+                if classifiedLakeCell(row: row + dr, col: col + dc, cols: cols, rows: rows) { return false }
+            }
+        }
+        for dr in -2...2 {
+            for dc in -2...2 {
+                if max(abs(dr), abs(dc)) != 2 { continue }
+                if classifiedLakeCell(row: row + dr, col: col + dc, cols: cols, rows: rows) { return true }
+            }
+        }
+        return false
+    }
+
     private mutating func measureRiverMouths(
         surface: (Int, Int) -> PovrsinaType?,
         rows: Int,
@@ -666,9 +1022,9 @@ private struct MapStats {
                             if surface(cr + dr, cc + dc) == .more { mouth = true }
                         }
                     }
+                    if riverEndsAtLakeShore(row: cr, col: cc, cols: cols, rows: rows) { mouth = true }
                     for (dr, dc) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
                         let rr = cr + dr, cc2 = cc + dc
-                        if classifiedLakeCell(row: rr, col: cc2, cols: cols, rows: rows) { mouth = true }
                         if surface(rr, cc2) == .voda, !component.contains(where: { $0.0 == rr && $0.1 == cc2 }),
                            !classifiedLakeCell(row: rr, col: cc2, cols: cols, rows: rows) {
                             touchesOtherRiver = true

@@ -119,6 +119,14 @@ enum MapGenerator {
         guard !nameTrimmed.isEmpty else { DispatchQueue.main.async { completion(nil) }; return }
 
         DispatchQueue.global(qos: .userInitiated).async {
+            let earlySlot = generation?.catalogSlot ?? slot
+            let earlyName = MapStorage.fileName(forMapName: nameTrimmed, slotFallback: earlySlot)
+            if let existingURL = MapStorage.fileURL(side: side, fileName: earlyName),
+               FileManager.default.fileExists(atPath: existingURL.path) {
+                FeudalismLog.log("Create map: ODBIJENO – datoteka već postoji: \(existingURL.path)")
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
             let rows = MapCreationRules.rows(forPresetSide: side)
             let cols = MapCreationRules.cols(forPresetSide: side)
             let cells: [String: MapCell]
@@ -137,13 +145,15 @@ enum MapGenerator {
             }
             let catalogSlot = generation?.catalogSlot ?? slot
             let underground = GameMap.makeFilledUnderground(rows: rows, cols: cols)
-            let vertexHeightsDouble = Dictionary(uniqueKeysWithValues: vertexHeights.map { ($0.key, Double($0.value)) })
+            // Spremi stanje nakon startova, rude i stabala — `cells` / `vertexHeights` su prije dekoracija.
+            let savedCells = gameMap.cells
+            let vertexHeightsDouble = Dictionary(uniqueKeysWithValues: gameMap.vertexHeights.map { ($0.key, Double($0.value)) })
             let data = MapEditorSaveData(
                 mapName: nameTrimmed,
                 rows: rows,
                 cols: cols,
                 placements: gameMap.placements,
-                cells: cells,
+                cells: savedCells,
                 createdDate: Date(),
                 originOffsetX: 0,
                 originOffsetZ: 0,
@@ -156,10 +166,16 @@ enum MapGenerator {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                FeudalismLog.log("Create map: ODBIJENO – datoteka već postoji: \(fileURL.path)")
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
             MapStorage.createSizeFoldersIfNeeded()
 
             DispatchQueue.global(qos: .utility).async {
-                let (saved, _) = MapFileManager.save(data: data, to: fileURL)
+                let (saved, saveError) = MapFileManager.save(data: data, to: fileURL)
+                FeudalismLog.log("Create map: success=\(saved), error=\(saveError ?? "—"), path=\(fileURL.path)")
                 DispatchQueue.main.async {
                     if saved, let rel = MapStorage.relativePath(side: side, fileName: fileName) {
                         let category = MapSizeCategory.from(rows: rows, cols: cols)
