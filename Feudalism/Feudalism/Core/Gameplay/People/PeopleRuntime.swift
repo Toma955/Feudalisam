@@ -9,13 +9,21 @@
 import Foundation
 
 final class PeopleRuntime {
-    private(set) var people: [Person] = []
+    private var _people: [Person] = []
+    /// Uvijek kopija — scena i AI ne dijele buffer s mutacijom u `advance`.
+    var people: [Person] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _people
+    }
     private var snapshots: [PersonRenderSnapshot] = []
     private var indexById: [String: Int] = [:]
-    private let lock = NSLock()
+    /// Štiti `_people`, `indexById` i `snapshots` — renderer / think čitaju dok timer piše.
+    private let lock = NSRecursiveLock()
     private var snapshotBatchDepth = 0
     private var snapshotDirty = false
     private var timer: Timer?
+    private var advancing = false
     /// Ćelija po sekundi igre.
     static let speedCellsPerSecond = 1.2
     /// Javlja kad osoba stigne na cilj (npr. radnik uđe u građevinu).
@@ -24,6 +32,8 @@ final class PeopleRuntime {
     var onAdvance: ((Double) -> Void)?
     /// Put od-do po mapi; nil = ravno (bez mape).
     var findPath: ((Person, PathPoint, PathPoint) -> [PathPoint]?)?
+    /// Po potrebi pomakne cilj (konjanik ne smije stati na krov dvorca).
+    var adjustMoveTarget: ((Person) -> PathPoint?)?
     /// Raste kad se mapa promijeni; tada se putevi ponovno slažu.
     var mapVersion = 0
 
@@ -40,56 +50,77 @@ final class PeopleRuntime {
 
     func reset() {
         stopTimer()
-        people = []
-        reindex()
+        lock.lock()
+        _people = []
+        reindexUnlocked()
+        lock.unlock()
         publish()
     }
 
     func restore(_ list: [Person]) {
-        people = list
-        reindex()
+        lock.lock()
+        _people = list
+        reindexUnlocked()
+        lock.unlock()
         publish()
     }
 
     func add(_ person: Person) {
-        people.append(person)
-        reindex()
+        lock.lock()
+        _people.append(person)
+        reindexUnlocked()
+        lock.unlock()
         publish()
     }
 
     func update(id: String, _ change: (inout Person) -> Void) {
-        guard let i = indexById[id], people.indices.contains(i), people[i].id == id else { return }
-        change(&people[i])
+        lock.lock()
+        guard let i = indexUnlocked(of: id) else {
+            lock.unlock()
+            return
+        }
+        change(&_people[i])
+        lock.unlock()
         publish()
     }
 
     func remove(id: String) {
-        people.removeAll { $0.id == id }
-        reindex()
+        lock.lock()
+        _people.removeAll { $0.id == id }
+        reindexUnlocked()
+        lock.unlock()
         publish()
     }
 
     func remove(where shouldRemove: (Person) -> Bool) {
-        people.removeAll(where: shouldRemove)
-        reindex()
+        lock.lock()
+        _people.removeAll(where: shouldRemove)
+        reindexUnlocked()
+        lock.unlock()
         publish()
     }
 
     func person(id: String) -> Person? {
-        guard let i = indexById[id], people.indices.contains(i) else { return nil }
-        let person = people[i]
-        return person.id == id ? person : people.first { $0.id == id }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let i = indexUnlocked(of: id) else { return nil }
+        return _people[i]
     }
 
     /// Više izmjena zdravlja objavi jedan snapshot, ne jedan po vojniku.
     func beginSnapshotBatch() {
+        lock.lock()
         snapshotBatchDepth += 1
+        lock.unlock()
     }
 
     func endSnapshotBatch() {
+        lock.lock()
         snapshotBatchDepth = max(0, snapshotBatchDepth - 1)
-        if snapshotBatchDepth == 0, snapshotDirty {
-            snapshotDirty = false
+        let shouldPublish = snapshotBatchDepth == 0 && snapshotDirty
+        if shouldPublish { snapshotDirty = false }
+        lock.unlock()
+        if shouldPublish {
             publishNow()
         }
     }
@@ -116,107 +147,221 @@ final class PeopleRuntime {
 
     var isTimerRunning: Bool { timer != nil }
 
-    /// Koliko novih puteva smije složiti jedan korak. Cijela vojska odjednom drži glavnu nit.
-    static let newPathsPerAdvance = 80
+    /// Gornja granica novih puteva u jednom grafičkom koraku.
+    static let newPathsPerAdvance = 240
+    /// Koliko smije trajati slaganje novih puteva u grafičkom koraku. A* iza prepreke i dalje staje glavnu nit.
+    static let pathSearchBudgetSeconds = 0.008
 
     /// Pomakni sve osobe za `dt` sekundi igre.
     func advance(dt: Double) {
+        guard !advancing else { return }
+        advancing = true
+        defer { advancing = false }
+
         var arrived: [Person] = []
         var changed = false
         var newPaths = 0
         // Grafika ide 20× u sekundi; simulator jednom po potezu mora složiti sve puteve odjednom.
-        let pathBudget = dt >= 0.25 ? Int.max : Self.newPathsPerAdvance
-        for i in people.indices where people[i].activity.isMoving && people[i].healthPercent > 0 {
-            let target = PathPoint(row: people[i].targetRow, col: people[i].targetCol, layer: people[i].targetLayer)
-            if people[i].pathTarget != target || people[i].pathVersion != mapVersion {
+        let graphicsTick = dt < 0.25
+        let pathBudget = graphicsTick ? Self.newPathsPerAdvance : Int.max
+        let pathDeadline = graphicsTick
+            ? CFAbsoluteTimeGetCurrent() + Self.pathSearchBudgetSeconds
+            : .infinity
+        let pathStartsBegan = CFAbsoluteTimeGetCurrent()
+        var soldierPathsStarted = 0
+        var versionRebuilds = 0
+        var versionRebuildOld: Int?
+
+        lock.lock()
+        let moverIds = _people.compactMap { person -> String? in
+            person.activity.isMoving && person.healthPercent > 0 ? person.id : nil
+        }
+        lock.unlock()
+
+        for id in moverIds {
+            lock.lock()
+            guard var person = personUnlocked(id: id) else {
+                lock.unlock()
+                continue
+            }
+            lock.unlock()
+
+            if let adjusted = adjustMoveTarget?(person),
+               adjusted.row != person.targetRow || adjusted.col != person.targetCol || adjusted.layer != person.targetLayer {
+                person.targetRow = adjusted.row
+                person.targetCol = adjusted.col
+                person.targetLayer = adjusted.layer
+                person.pathTarget = nil
+                writeMovedPerson(person)
+            }
+
+            let target = PathPoint(row: person.targetRow, col: person.targetCol, layer: person.targetLayer)
+            if person.pathTarget != target || person.pathVersion != mapVersion {
                 if newPaths >= pathBudget {
                     continue
                 }
+                if graphicsTick, newPaths > 0, CFAbsoluteTimeGetCurrent() >= pathDeadline {
+                    continue
+                }
                 newPaths += 1
-                let start = PathPoint(row: people[i].row, col: people[i].col, layer: people[i].layer)
-                let routed = findPath?(people[i], start, target)
+                if person.activity == .soldierMoving {
+                    soldierPathsStarted += 1
+                    if person.pathVersion != mapVersion {
+                        versionRebuilds += 1
+                        if versionRebuildOld == nil {
+                            versionRebuildOld = person.pathVersion
+                        }
+                    }
+                }
+                let start = PathPoint(row: person.row, col: person.col, layer: person.layer)
+                let routed = findPath?(person, start, target)
+                lock.lock()
+                guard var current = personUnlocked(id: id) else {
+                    lock.unlock()
+                    continue
+                }
                 if let routed, !routed.isEmpty {
-                    people[i].waypoints = routed
-                    people[i].pathBlocked = false
+                    current.waypoints = routed
+                    current.pathBlocked = false
                 } else {
                     // Nema puta (npr. preko rijeke/mora) — ne idi ravno kroz vodu.
-                    people[i].waypoints = nil
-                    people[i].pathBlocked = true
+                    current.waypoints = nil
+                    current.pathBlocked = true
                 }
-                people[i].pathTarget = target
-                people[i].pathVersion = mapVersion
+                current.pathTarget = target
+                current.pathVersion = mapVersion
+                replacePersonUnlocked(current)
+                person = current
+                lock.unlock()
             }
-            if people[i].pathBlocked == true { continue }
-            let next = people[i].waypoints?.first ?? target
-            let dRow = next.row - people[i].row
-            let dCol = next.col - people[i].col
+            if person.pathBlocked == true { continue }
+
+            let next = person.waypoints?.first ?? target
+            let dRow = next.row - person.row
+            let dCol = next.col - person.col
             let distance = hypot(dRow, dCol)
-            let step = Self.speedCellsPerSecond * people[i].speedFactor * dt
-            if people[i].layer != next.layer, distance <= 0.05 || distance <= step {
-                people[i].layer = next.layer
-                people[i].row = next.row
-                people[i].col = next.col
-                if (people[i].waypoints?.count ?? 0) > 1 {
-                    people[i].waypoints?.removeFirst()
+            let step = Self.speedCellsPerSecond * person.speedFactor * dt
+            if person.layer != next.layer, distance <= 0.05 || distance <= step {
+                person.layer = next.layer
+                person.row = next.row
+                person.col = next.col
+                if (person.waypoints?.count ?? 0) > 1 {
+                    person.waypoints?.removeFirst()
+                    writeMovedPerson(person)
                     changed = true
                     continue
                 }
             }
-            if distance <= step, (people[i].waypoints?.count ?? 0) > 1 {
-                people[i].row = next.row
-                people[i].col = next.col
-                people[i].layer = next.layer
-                people[i].waypoints?.removeFirst()
+            if distance <= step, (person.waypoints?.count ?? 0) > 1 {
+                person.row = next.row
+                person.col = next.col
+                person.layer = next.layer
+                person.waypoints?.removeFirst()
+                writeMovedPerson(person)
                 changed = true
                 continue
             }
             if distance <= step {
-                people[i].waypoints = nil
-                people[i].row = people[i].targetRow
-                people[i].col = people[i].targetCol
-                people[i].layer = people[i].targetLayer
-                switch people[i].activity {
-                case .walkingToWork(let id): people[i].activity = .working(placementId: id)
-                case .returningToFire: people[i].activity = .atFire
-                case .returningToWork(let id): people[i].activity = .working(placementId: id)
-                case .walkingToTree(let hut, let tree): people[i].activity = .chopping(hutId: hut, treeId: tree)
-                case .haulingLog(let hut, _): people[i].activity = .working(placementId: hut)
-                case .walkingToField(let id, let task): people[i].activity = .workingField(placementId: id, task: task)
-                case .soldierMoving: people[i].activity = .soldierIdle
+                person.waypoints = nil
+                person.row = person.targetRow
+                person.col = person.targetCol
+                person.layer = person.targetLayer
+                switch person.activity {
+                case .walkingToWork(let placementId): person.activity = .working(placementId: placementId)
+                case .returningToFire: person.activity = .atFire
+                case .returningToWork(let placementId): person.activity = .working(placementId: placementId)
+                case .walkingToTree(let hut, let tree): person.activity = .chopping(hutId: hut, treeId: tree)
+                case .haulingLog(let hut, _): person.activity = .working(placementId: hut)
+                case .walkingToField(let placementId, let task): person.activity = .workingField(placementId: placementId, task: task)
+                case .soldierMoving: person.activity = .soldierIdle
                 default: break
                 }
-                arrived.append(people[i])
+                if writeMovedPerson(person) {
+                    arrived.append(person)
+                }
+            } else if distance > 0 {
+                person.row += dRow / distance * step
+                person.col += dCol / distance * step
+                person.facing = atan2(dCol, dRow)
+                person.walkPhase += dt * 7.5
+                writeMovedPerson(person)
             } else {
-                people[i].row += dRow / distance * step
-                people[i].col += dCol / distance * step
-                people[i].facing = atan2(dCol, dRow)
-                people[i].walkPhase += dt * 7.5
+                continue
             }
             changed = true
+        }
+        if soldierPathsStarted > 0 {
+            var pending = 0
+            lock.lock()
+            for person in _people where person.activity == .soldierMoving && person.healthPercent > 0 {
+                let target = PathPoint(row: person.targetRow, col: person.targetCol, layer: person.targetLayer)
+                if person.pathTarget != target || person.pathVersion != mapVersion {
+                    pending += 1
+                }
+            }
+            lock.unlock()
+            let pathMs = (CFAbsoluteTimeGetCurrent() - pathStartsBegan) * 1000
+            QuickMatchStartLog.note(
+                String(format: "move paths started=%d, pending=%d, %.1f ms", soldierPathsStarted, pending, pathMs)
+            )
+            if versionRebuilds > 0 {
+                let oldText = versionRebuildOld.map(String.init) ?? "none"
+                QuickMatchStartLog.note(
+                    "move paths rebuilt for map version, old=\(oldText), new=\(mapVersion), soldiers=\(versionRebuilds)"
+                )
+            }
         }
         if changed { publish() }
         for person in arrived { onArrive?(person) }
         onAdvance?(dt)
     }
 
-    private func reindex() {
+    @discardableResult
+    private func writeMovedPerson(_ person: Person) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard indexUnlocked(of: person.id) != nil else { return false }
+        replacePersonUnlocked(person)
+        return true
+    }
+
+    private func personUnlocked(id: String) -> Person? {
+        guard let i = indexUnlocked(of: id) else { return nil }
+        return _people[i]
+    }
+
+    private func replacePersonUnlocked(_ person: Person) {
+        guard let i = indexUnlocked(of: person.id) else { return }
+        _people[i] = person
+    }
+
+    private func indexUnlocked(of id: String) -> Int? {
+        guard let i = indexById[id], _people.indices.contains(i), _people[i].id == id else { return nil }
+        return i
+    }
+
+    private func reindexUnlocked() {
         indexById.removeAll(keepingCapacity: true)
-        indexById.reserveCapacity(people.count)
-        for (i, person) in people.enumerated() where indexById[person.id] == nil {
+        indexById.reserveCapacity(_people.count)
+        for (i, person) in _people.enumerated() where indexById[person.id] == nil {
             indexById[person.id] = i
         }
     }
 
     private func publish() {
+        lock.lock()
         if snapshotBatchDepth > 0 {
             snapshotDirty = true
+            lock.unlock()
             return
         }
+        lock.unlock()
         publishNow()
     }
 
     private func publishNow() {
-        let next = people.map { p in
+        lock.lock()
+        let next = _people.map { p in
             PersonRenderSnapshot(
                 id: p.id,
                 colorHex: p.colorHex,
@@ -232,7 +377,6 @@ final class PeopleRuntime {
                 healthPercent: p.healthPercent
             )
         }
-        lock.lock()
         snapshots = next
         lock.unlock()
     }

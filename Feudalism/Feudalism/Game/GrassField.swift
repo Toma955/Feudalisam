@@ -24,6 +24,13 @@ enum GrassField {
         let cols = gameMap.cols
         guard rows > 0, cols > 0 else { return nil }
 
+        var anyGrass = false
+        for cell in gameMap.cells.values where cell.povrsina == .trava || cell.povrsina == .plodna {
+            anyGrass = true
+            break
+        }
+        guard anyGrass else { return nil }
+
         let covered = coveredCells(gameMap)
         var grassCells: [(row: Int, col: Int)] = []
         grassCells.reserveCapacity(min(rows * cols, 4096))

@@ -80,8 +80,13 @@ final class PathFinder {
         let rows = logic.layer(layer).rows, cols = logic.layer(layer).cols
         guard rows > 0, cols > 0,
               let s = nearestWalkable(logic, layer: layer, row: Int(start.row.rounded()), col: Int(start.col.rounded()), radius: 3, useUnderground: useUnderground),
-              let g = nearestWalkable(logic, layer: layer, row: Int(goal.row.rounded()), col: Int(goal.col.rounded()), radius: 4, useUnderground: useUnderground) else { return nil }
+              let g = nearestWalkable(logic, layer: layer, row: Int(goal.row.rounded()), col: Int(goal.col.rounded()), radius: 8, useUnderground: useUnderground) else { return nil }
         if s == g { return [PathPoint(row: goal.row, col: goal.col, layer: layer)] }
+        let goalPoint = PathPoint(row: goal.row, col: goal.col, layer: layer)
+        // Prazna zemlja: ravna crta je dovoljna. A* pa smooth na 240 vojnika drži glavnu nit.
+        if clearLine(logic, layer: layer, start, goalPoint, useUnderground: useUnderground) {
+            return [goalPoint]
+        }
         guard let cells = aStar(logic, layer: layer, from: s, to: g, useUnderground: useUnderground) else { return nil }
         var points = smooth(logic, layer: layer, cells.map { PathPoint(row: Double($0 / cols), col: Double($0 % cols), layer: layer) }, from: start, useUnderground: useUnderground)
         if let last = points.last, last.row != goal.row || last.col != goal.col { points.append(PathPoint(row: goal.row, col: goal.col, layer: layer)) }

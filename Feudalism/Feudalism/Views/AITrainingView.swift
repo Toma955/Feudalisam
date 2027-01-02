@@ -200,6 +200,7 @@ struct AITrainingView: View {
     @State private var statusLine = ""
     @State private var resetLine = ""
     @State private var analyzed = false
+    @State private var matchQuery = ""
 
     private var training: Bool {
         get { session.training }
@@ -215,7 +216,10 @@ struct AITrainingView: View {
             }
         }
         // Katalozi su UI u Aboutu; ovdje samo upisujemo zakon u bilježnicu lordova.
-        .onAppear { lords.syncCatalogLaw() }
+        .onAppear {
+            lords.syncCatalogLaw()
+            history.reloadFromDisk()
+        }
         .onChange(of: session.mode) { _ in lords.syncCatalogLaw() }
     }
 
@@ -267,25 +271,50 @@ struct AITrainingView: View {
                     Text(matchModeHint)
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.55))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L("training_save_folder"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                        Text(MatchHistoryStore.playerFacingSaveFolderPath)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.yellow.opacity(0.9))
+                            .textSelection(.enabled)
+                        Text(L("quick_match_save_files"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.5))
+                    }
                     if history.summaries.isEmpty {
                         Text("Nema snimki. Uključi Snimi u partiji, odigraj, pa se vrati ovdje.")
                             .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.55))
                     } else {
-                        ScrollView {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 8)], spacing: 8) {
-                                ForEach(history.summaries.prefix(24)) { summary in
-                                    toggleRow(
-                                        title: summary.title,
-                                        detail: "\(summary.mapLabel) · \(summary.frameCount) okvira · \(summary.partyLabel)",
-                                        on: session.selectedMatchIds.contains(summary.id)
-                                    ) {
-                                        toggleMatch(summary.id)
+                        TextField(L("training_find_match"), text: $matchQuery)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                        if filteredTrainingSummaries.isEmpty {
+                            Text(L("training_no_match"))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.white.opacity(0.55))
+                        } else {
+                            ScrollView {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 8)], spacing: 8) {
+                                    ForEach(filteredTrainingSummaries) { summary in
+                                        toggleRow(
+                                            title: summary.title,
+                                            detail: "\(summary.mapLabel) · \(summary.frameCount) okvira · \(summary.partyLabel)",
+                                            on: session.selectedMatchIds.contains(summary.id)
+                                        ) {
+                                            toggleMatch(summary.id)
+                                        }
                                     }
                                 }
                             }
+                            .frame(maxHeight: 180)
                         }
-                        .frame(maxHeight: 140)
                     }
                 }
             }
@@ -309,6 +338,21 @@ struct AITrainingView: View {
                 soloLiveMode
             }
         }
+    }
+
+    private var filteredTrainingSummaries: [MatchHistorySummary] {
+        let query = matchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return history.summaries }
+        return history.summaries.filter { summary in
+            summary.title.localizedCaseInsensitiveContains(query)
+                || summary.mapLabel.localizedCaseInsensitiveContains(query)
+                || summary.partyLabel.localizedCaseInsensitiveContains(query)
+                || summary.id.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private func L(_ key: String) -> String {
+        LocalizedStrings.string(for: key, language: gameState.appLanguage)
     }
 
     private var matchModeHint: String {

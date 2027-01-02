@@ -75,20 +75,22 @@ extension GameState {
     }
 
     func marketBuy(_ good: Good, faction: String? = nil) {
-        let faction = faction ?? playerSeat?.id
-        guard marketIsWorking(of: faction), let quote = tradeQuote(good), resources.gold >= quote.buy else { return }
-        guard let faction, unitsThatFit(good, adding: 1, faction: faction) >= 1 else {
-            postHUD(.resources, "Nema slobodnog mjesta u skladištu.")
+        guard let faction = faction ?? playerSeat?.id else { return }
+        guard marketIsWorking(of: faction), let quote = tradeQuote(good), goodAmount(.gold, of: faction) >= quote.buy else { return }
+        guard unitsThatFit(good, adding: 1, faction: faction) >= 1 else {
+            if hasHumanPlayer, faction == playerSeat?.id {
+                postHUD(.resources, "Nema slobodnog mjesta u skladištu.")
+            }
             return
         }
-        resources.subtract(gold: quote.buy)
-        addGood(good, 1)
+        addGood(.gold, -quote.buy, to: faction)
+        addGood(good, 1, to: faction)
     }
 
     func marketSell(_ good: Good, faction: String? = nil) {
-        let faction = faction ?? playerSeat?.id
-        guard marketIsWorking(of: faction), let quote = tradeQuote(good), goodAmount(good) >= 1 else { return }
-        addGood(good, -1)
-        resources.add(gold: quote.sell)
+        guard let faction = faction ?? playerSeat?.id else { return }
+        guard marketIsWorking(of: faction), let quote = tradeQuote(good), goodAmount(good, of: faction) >= 1 else { return }
+        addGood(good, -1, to: faction)
+        addGood(.gold, quote.sell, to: faction)
     }
 }

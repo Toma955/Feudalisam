@@ -88,7 +88,10 @@ enum AIMatchPolicyTraining {
             ("tržnic", Market.objectId), ("trzn", Market.objectId), ("market", Market.objectId),
             ("sruš", "action:demolish"),
             ("poslao", "action:send_army"),
-            ("označ", "action:mark_army")
+            ("označ", "action:mark_army"),
+            ("napad iz daljine", "action:ranged_attack"),
+            ("postavio mač", "action:stance:sword"),
+            ("postavio štit", "action:stance:shield")
         ]
         for (needle, objectOrAction) in pairs {
             guard lower.contains(needle) else { continue }

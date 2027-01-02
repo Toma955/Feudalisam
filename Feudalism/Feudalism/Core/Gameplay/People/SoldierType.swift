@@ -4,7 +4,8 @@
 //
 //  Vrste vojnika koje se obučavaju na Treningu. Svaki treba jednu osobu (slobodnog seljaka),
 //  oružje iz oružarnice i zlato. Lakši su brži, teži sporiji, ali izdržljiviji.
-//  Konjanici uz to trebaju konja iz štale i najbrži su.
+//  Konjanici uz to trebaju konja iz štale. Strijelac je najbrži; među konjanicima
+//  laki konjanik strijelac je najbrži, a oklopljeni vitez najsporiji.
 //
 
 import Foundation
@@ -70,14 +71,15 @@ enum SoldierType: String, Codable, CaseIterable, Identifiable {
     }
 
     /// Množitelj osnovne brzine hoda (1 = kao seljak).
+    /// Strijelac 2.2 je najbrži. Konjanici: 2.05 / 1.9 / 1.7. Samostrijelac 1.35 je sredina pješaka.
     var speedFactor: Double {
         switch self {
-        case .mountedArcher: return 1.9
-        case .lancer: return 1.75
-        case .knight: return 1.6
-        case .archer: return 1.4
+        case .archer: return 2.2
+        case .mountedArcher: return 2.05
+        case .lancer: return 1.9
+        case .knight: return 1.7
+        case .crossbowman: return 1.35
         case .spearman: return 1.3
-        case .crossbowman: return 1.2
         case .armoredArcher, .swordsman: return 1.1
         case .shieldSpearman: return 1.0
         case .shieldSwordsman: return 0.9
@@ -107,7 +109,7 @@ enum SoldierType: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .archer: return 12
         case .armoredArcher: return 13
-        case .crossbowman: return 18
+        case .crossbowman: return 30
         case .spearman: return 22
         case .swordsman: return 18
         case .shieldSpearman: return 24
@@ -119,15 +121,18 @@ enum SoldierType: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// Oznaka brzine. Samo konjanik smije nositi riječ konj; brzi strijelac nije konj.
     var speedText: String {
+        let label: String
         switch speedFactor {
-        case 1.6...: return "najbrži (konj)"
-        case 1.3..<1.6: return "vrlo brz"
-        case 1.05..<1.3: return "brz"
-        case 0.95..<1.05: return "srednji"
-        case 0.8..<0.95: return "spor"
-        default: return "vrlo spor"
+        case 1.6...: label = "najbrži"
+        case 1.3..<1.6: label = "vrlo brz"
+        case 1.05..<1.3: label = "brz"
+        case 0.95..<1.05: label = "srednji"
+        case 0.8..<0.95: label = "spor"
+        default: label = "vrlo spor"
         }
+        return isMounted ? "\(label) (konj)" : label
     }
 
     /// Glavno oružje (za prikaz u ruci).

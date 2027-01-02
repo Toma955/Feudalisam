@@ -219,6 +219,10 @@ struct GameView: NSViewRepresentable {
         scene.onLevelReady = { [gameState] in
             DispatchQueue.main.async {
                 gameState.levelLoadingMessage = nil
+                if gameState.isQuickMatchPractice {
+                    QuickMatchStartLog.log("graphics scene ready")
+                    QuickMatchStartLog.endSceneWait()
+                }
                 gameState.isLevelReady = true
             }
         }

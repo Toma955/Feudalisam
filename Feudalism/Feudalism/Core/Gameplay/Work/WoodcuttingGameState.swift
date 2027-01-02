@@ -52,7 +52,7 @@ extension GameState {
     func fellTree(_ tree: Placement) {
         gameMap.removePlacement(id: tree.id)
         bumpPlacementsVersion()
-        people.mapVersion += 1
+        bumpPeoplePathVersion()
     }
 
     func tickWoodcutter(

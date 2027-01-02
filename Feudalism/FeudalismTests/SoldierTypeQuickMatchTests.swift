@@ -30,8 +30,7 @@ struct SoldierTypeQuickMatchTests {
             }
             let cells = Set(soldiers.map { "\(Int($0.row.rounded())),\(Int($0.col.rounded()))" })
             #expect(cells.count == soldiers.count)
-            let nearest = soldiers.map { hypot($0.row - seat.kingRow, $0.col - seat.kingCol) }.min() ?? .infinity
-            #expect(nearest < 6)
+            #expect(seat.castleContains(row: seat.kingRow, col: seat.kingCol))
         }
         let human = seats.first { $0.isPlayerFaction }!
         let opponent = seats.first { !$0.isPlayerFaction }!

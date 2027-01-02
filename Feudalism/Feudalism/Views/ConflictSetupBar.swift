@@ -2,7 +2,7 @@
 //  ConflictSetupBar.swift
 //  Feudalism
 //
-//  Donji bar Sukoba: Natrag · Mape · Startovi · Resursi · Pokreni.
+//  Donji bar Sukoba: Natrag · Mape · Startovi · Resursi · Snimi · Pokreni.
 //
 
 import SwiftUI
@@ -12,6 +12,7 @@ enum ConflictSetupBarItem: String, CaseIterable, Identifiable {
     case maps
     case seats
     case resources
+    case record
     case start
 
     var id: String { rawValue }
@@ -22,6 +23,7 @@ enum ConflictSetupBarItem: String, CaseIterable, Identifiable {
         case .maps: return LocalizedStrings.string(for: "solo_maps", language: language)
         case .seats: return LocalizedStrings.string(for: "conflict_opponent", language: language)
         case .resources: return LocalizedStrings.string(for: "solo_resources", language: language)
+        case .record: return LocalizedStrings.string(for: "solo_record", language: language)
         case .start: return LocalizedStrings.string(for: "solo_start", language: language)
         }
     }
@@ -32,6 +34,7 @@ enum ConflictSetupBarItem: String, CaseIterable, Identifiable {
         case .maps: return "map.fill"
         case .seats: return "mappin.and.ellipse"
         case .resources: return "shippingbox.fill"
+        case .record: return "record.circle"
         case .start: return "play.fill"
         }
     }
@@ -40,6 +43,7 @@ enum ConflictSetupBarItem: String, CaseIterable, Identifiable {
 struct ConflictSetupBottomBar: View {
     @EnvironmentObject private var gameState: GameState
     var selection: ConflictSetupBarItem
+    var recordingOn: Bool
     var canStart: Bool
     var loadProgress: Double
     var iconSize: CGFloat = 40
@@ -54,13 +58,13 @@ struct ConflictSetupBottomBar: View {
                     Button {
                         onSelect(item)
                     } label: {
-                        Image(systemName: item.systemImage)
+                        Image(systemName: recordImage(for: item))
                             .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(selection == item ? .white : .white.opacity(0.75))
+                            .foregroundStyle(recordForeground(for: item))
                             .frame(maxWidth: .infinity, minHeight: iconSize)
                             .padding(.vertical, 2)
                             .background(
-                                selection == item ? Color.white.opacity(0.18) : Color.clear,
+                                highlight(for: item) ? Color.white.opacity(0.18) : Color.clear,
                                 in: RoundedRectangle(cornerRadius: 10)
                             )
                     }
@@ -71,7 +75,7 @@ struct ConflictSetupBottomBar: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .frame(maxWidth: 560)
+        .frame(maxWidth: 620)
         .background { BottomBarIslandChrome(corner: 26) }
         .clipShape(RoundedRectangle(cornerRadius: 26))
     }
@@ -106,5 +110,24 @@ struct ConflictSetupBottomBar: View {
         .help(canStart
               ? ConflictSetupBarItem.start.title(gameState.appLanguage)
               : LocalizedStrings.string(for: "conflict_start_hint", language: gameState.appLanguage))
+    }
+
+    private func highlight(for item: ConflictSetupBarItem) -> Bool {
+        if item == .record { return recordingOn }
+        return selection == item
+    }
+
+    private func recordImage(for item: ConflictSetupBarItem) -> String {
+        if item == .record {
+            return recordingOn ? "record.circle.fill" : "record.circle"
+        }
+        return item.systemImage
+    }
+
+    private func recordForeground(for item: ConflictSetupBarItem) -> Color {
+        if item == .record {
+            return recordingOn ? Color.yellow : .white.opacity(0.75)
+        }
+        return selection == item ? .white : .white.opacity(0.75)
     }
 }

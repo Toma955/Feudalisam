@@ -5,8 +5,8 @@ import Testing
 @Suite("CrossbowSpearThrow")
 struct CrossbowSpearThrowTests {
 
-    @Test("crossbowman exists, is in Brza partija, and hits harder than the archer at shorter range")
-    func crossbowmanInQuickMatchShorterRangeStrongerHit() {
+    @Test("crossbowman exists, is in Brza partija, and hits harder than the archer at longer range")
+    func crossbowmanInQuickMatchLongerRangeStrongerHit() {
         #expect(SoldierType.allCases.contains(.crossbowman))
         #expect(SoldierType.crossbowman.displayName == "Samostrijelac")
         #expect(SoldierType.crossbowman.equipment[.crossbow] == 1)
@@ -25,15 +25,19 @@ struct CrossbowSpearThrowTests {
 
         let bow = person(type: .archer)
         let crossbow = person(type: .crossbowman)
-        #expect(CombatRules.range(of: crossbow) < CombatRules.range(of: bow))
+        #expect(CombatRules.range(of: crossbow) > CombatRules.range(of: bow))
         #expect(CombatRules.range(of: crossbow) == CombatRules.crossbowRange)
         #expect(CombatRules.range(of: bow) == CombatRules.bowRange)
-        #expect(CombatRules.crossbowRange < CombatRules.bowRange)
+        #expect(CombatRules.crossbowRange > CombatRules.bowRange)
+        #expect(CombatRules.crossbowRange == 14.4)
+        #expect(CombatRules.bowRange == 12)
         #expect(CombatRules.crossbowRange > CombatRules.spearThrowRange)
 
         let archerHit = damageFrom(type: .archer)
         let crossbowHit = damageFrom(type: .crossbowman)
         #expect(crossbowHit > archerHit)
+        #expect(CombatRules.attackPower(of: crossbow) == 30)
+        #expect(CombatRules.attackPower(of: bow) == 12)
         #expect(CombatRules.attackPower(of: crossbow) > CombatRules.attackPower(of: bow))
     }
 
@@ -54,7 +58,7 @@ struct CrossbowSpearThrowTests {
         let shieldThrown = damageFrom(type: .shieldSpearman)
         #expect(thrown > arrow)
         #expect(shieldThrown > arrow)
-        #expect(thrown > damageFrom(type: .crossbowman))
+        #expect(damageFrom(type: .crossbowman) > thrown)
     }
 
     @Test("an ordered spear throw records a spear projectile and reduces health when it lands")

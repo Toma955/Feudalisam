@@ -123,6 +123,14 @@ struct Person: Codable, Identifiable, Equatable {
     var pathBlocked: Bool?
     /// Naredba daljinskog napada: id neprijateljskog vojnika ili `king:<frakcija>`. Nil kad nema naredbe.
     var attackTargetId: String?
+    /// Mač ili štit. Nil u starom zapisu znači mač, kao dosadašnja automatska borba.
+    var combatStance: CombatStance?
+    /// Skupina kojoj je igrač dao mač ili štit. Ostaje i nakon brisanja oznake.
+    var combatGroupId: String?
+    /// Tko je zadnji pogodio ovog vojnika. Štit uzvraća samo tom napadaču.
+    var lastAttackerId: String?
+    /// Preostalo punjenje samostrijela u sekundama igre. Nil ili 0 znači spreman hitac.
+    var rangedReloadRemaining: Double?
 
     var resolvedSoldierType: SoldierType? {
         role == .soldier ? soldierType ?? SoldierType.legacy(weapon: weapon) : nil
@@ -130,6 +138,9 @@ struct Person: Codable, Identifiable, Equatable {
 
     /// Množitelj brzine hoda.
     var speedFactor: Double { resolvedSoldierType?.speedFactor ?? 1 }
+
+    /// Konjanik: `mountedArcher`, `lancer`, `knight`. Ne penje se na krov dvorca.
+    var isMounted: Bool { resolvedSoldierType?.isMounted == true }
 
     /// Vojska, rudar i inženjer. Seljak kod vatre i radnik se ne označavaju.
     var canBeMarked: Bool {
@@ -156,6 +167,7 @@ struct Person: Codable, Identifiable, Equatable {
         case id, factionId, colorHex, role, activity, row, col, targetRow, targetCol
         case layer, targetLayer, facing, walkPhase, healthPercent, slot, weapon, soldierType, specialistType
         case waypoints, pathTarget, pathVersion, pathBlocked, attackTargetId
+        case combatStance, combatGroupId, lastAttackerId, rangedReloadRemaining
     }
 
     init(id: String, factionId: String, colorHex: String, role: PersonRole, activity: PersonActivity,
@@ -164,6 +176,8 @@ struct Person: Codable, Identifiable, Equatable {
          specialistType: SpecialistType? = nil,
          waypoints: [PathPoint]? = nil, pathTarget: PathPoint? = nil, pathVersion: Int? = nil, pathBlocked: Bool? = nil,
          attackTargetId: String? = nil,
+         combatStance: CombatStance? = nil, combatGroupId: String? = nil, lastAttackerId: String? = nil,
+         rangedReloadRemaining: Double? = nil,
          layer: MapLayer = .surface, targetLayer: MapLayer = .surface) {
         self.id = id
         self.factionId = factionId
@@ -188,6 +202,10 @@ struct Person: Codable, Identifiable, Equatable {
         self.pathVersion = pathVersion
         self.pathBlocked = pathBlocked
         self.attackTargetId = attackTargetId
+        self.combatStance = combatStance
+        self.combatGroupId = combatGroupId
+        self.lastAttackerId = lastAttackerId
+        self.rangedReloadRemaining = rangedReloadRemaining
     }
 
     init(from decoder: Decoder) throws {
@@ -215,6 +233,10 @@ struct Person: Codable, Identifiable, Equatable {
         pathVersion = try c.decodeIfPresent(Int.self, forKey: .pathVersion)
         pathBlocked = try c.decodeIfPresent(Bool.self, forKey: .pathBlocked)
         attackTargetId = try c.decodeIfPresent(String.self, forKey: .attackTargetId)
+        combatStance = try c.decodeIfPresent(CombatStance.self, forKey: .combatStance)
+        combatGroupId = try c.decodeIfPresent(String.self, forKey: .combatGroupId)
+        lastAttackerId = try c.decodeIfPresent(String.self, forKey: .lastAttackerId)
+        rangedReloadRemaining = try c.decodeIfPresent(Double.self, forKey: .rangedReloadRemaining)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -242,6 +264,10 @@ struct Person: Codable, Identifiable, Equatable {
         try c.encodeIfPresent(pathVersion, forKey: .pathVersion)
         try c.encodeIfPresent(pathBlocked, forKey: .pathBlocked)
         try c.encodeIfPresent(attackTargetId, forKey: .attackTargetId)
+        try c.encodeIfPresent(combatStance, forKey: .combatStance)
+        try c.encodeIfPresent(combatGroupId, forKey: .combatGroupId)
+        try c.encodeIfPresent(lastAttackerId, forKey: .lastAttackerId)
+        try c.encodeIfPresent(rangedReloadRemaining, forKey: .rangedReloadRemaining)
     }
 }
 

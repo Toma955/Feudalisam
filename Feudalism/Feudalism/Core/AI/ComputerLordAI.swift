@@ -35,9 +35,7 @@ final class ComputerLordAI {
     /// Predloži potez isključivo iz AI politike (logits).
     /// Eksperiment: temperature + Gumbel — AI sam isprobava akcije (istraživanje), ne hardkod.
     /// Ako nema mjesta za gradnju, ide na sljedeći kandidat — fizika mape, ne strategija.
-    func proposeMove(in gameState: GameState) -> (thought: String, move: AILordOrderedMove?) {
-        _ = GameSituationSnapshot.from(gameState: gameState, actingRealmId: realmId, maps: .routine)
-
+    func proposeMove(in gameState: GameState, stateFeatures encoded: [Float]? = nil) -> (thought: String, move: AILordOrderedMove?) {
         guard let seat = gameState.realmSeats.seats.first(where: {
             $0.id == realmId || $0.realmIds.contains(realmId)
         }) else {
@@ -57,8 +55,11 @@ final class ComputerLordAI {
         }
 
         let exploring = gameState.isExperimentMatchActive
-        let stateFeatures = AILordStateEncoder.encode(from: gameState)
+        let stateFeatures = encoded ?? AILordStateEncoder.encode(from: gameState)
         let logits = weights.forward(stateFeatures: stateFeatures).logits
+        guard let cache = gameState.makeAILordLegalMoveCache(realmId: realmId) else {
+            return ("nema sjedišta.", nil)
+        }
         var ranked = exploring
             ? exploreRankedActions(logits: logits, vocabulary: vocabulary, temperature: 1.25)
             : rankedActions(logits: logits, vocabulary: vocabulary)
@@ -81,35 +82,17 @@ final class ComputerLordAI {
                 if let goal, !goalDone { continue }
                 return ("\(tag): čeka.", .wait())
             }
-            if actionId.hasPrefix("action:build:") {
-                let objectId = String(actionId.dropFirst("action:build:".count))
-                if let spot = gameState.findAIBuildSpot(objectId: objectId, nearRow: nearRow, nearCol: nearCol) {
-                    let name = ObjectCatalog.shared.object(id: objectId)?.name ?? objectId
-                    return ("\(tag): gradi \(name).", .build(objectId, row: spot.row, col: spot.col))
-                }
+            // Porez čovjek u partiji ne mijenja — AI ga zato ne bira kao naredbu.
+            if actionId == "action:tax_up" || actionId == "action:tax_down" {
                 continue
             }
-            if actionId == "action:mark_army" {
-                if let move = gameState.aiMarkArmyMove(realmId: realmId) {
-                    return ("\(tag): označava vojsku.", move)
-                }
-                continue
-            }
-            if actionId == "action:send_army" {
-                if let move = gameState.aiSendArmyMove(realmId: realmId) {
-                    return ("\(tag): šalje vojsku.", move)
-                }
-                continue
-            }
-            if actionId.hasPrefix("action:train:") {
-                let target = String(actionId.dropFirst("action:train:".count))
-                if gameState.aiCanTrain(target: target, realmId: realmId) {
-                    let name = SoldierType.allCases.first(where: { $0.id == target })?.displayName
-                        ?? SpecialistType.allCases.first(where: { $0.id == target })?.displayName
-                        ?? target
-                    return ("\(tag): obučava \(name).", .train(target))
-                }
-                continue
+            if let move = gameState.aiLegalMove(
+                actionId: actionId,
+                cache: cache,
+                nearRow: nearRow,
+                nearCol: nearCol
+            ) {
+                return (gameState.aiThought(for: move, tag: tag), move)
             }
             _ = score
         }
@@ -205,7 +188,8 @@ extension GameState {
             aiNextThinkTurn[lord.id] = currentTurn + gap
 
             let stateFeatures = AILordStateEncoder.encode(from: self)
-            let decision = ComputerLordAI(realmId: lord.id, profileId: lord.aiProfileId).proposeMove(in: self)
+            let decision = ComputerLordAI(realmId: lord.id, profileId: lord.aiProfileId)
+                .proposeMove(in: self, stateFeatures: stateFeatures)
             var text = decision.thought
             var row = 0
             var col = 0
@@ -255,114 +239,7 @@ extension GameState {
                 )
             }
         }
+        publishMatchRenderFrame()
     }
 
-    /// Pravokutnik oko vlastitih vojnika. Nil kad nema vojnika.
-    func aiMarkArmyMove(realmId: String) -> AILordOrderedMove? {
-        guard let seat = realmSeats.seats.first(where: { $0.id == realmId || $0.realmIds.contains(realmId) }) else {
-            return nil
-        }
-        let soldiers = people.people.filter {
-            $0.factionId == seat.id && $0.role == .soldier && $0.healthPercent > 0 && $0.activity != .leaving
-        }
-        guard !soldiers.isEmpty else { return nil }
-        let minRow = soldiers.map(\.row).min() ?? 0
-        let maxRow = soldiers.map(\.row).max() ?? 0
-        let minCol = soldiers.map(\.col).min() ?? 0
-        let maxCol = soldiers.map(\.col).max() ?? 0
-        let originRow = min(max(0, Int(floor(minRow)) - 1), gameMap.rows - 1)
-        let originCol = min(max(0, Int(floor(minCol)) - 1), gameMap.cols - 1)
-        let farRow = min(max(0, Int(ceil(maxRow)) + 1), gameMap.rows - 1)
-        let farCol = min(max(0, Int(ceil(maxCol)) + 1), gameMap.cols - 1)
-        return .markArmy(originRow: originRow, originCol: originCol, farRow: farRow, farCol: farCol)
-    }
-
-    /// Ciljna ćelija za slanje: najbliži neprijateljski vojnik, inače kralj. Ako vojska nije označena, prvo je označi.
-    func aiSendArmyMove(realmId: String) -> AILordOrderedMove? {
-        guard let seat = realmSeats.seats.first(where: { $0.id == realmId || $0.realmIds.contains(realmId) }) else {
-            return nil
-        }
-        var marked = (aiMarkedByFaction[seat.id] ?? []).filter { mark in
-            mark.isKing || people.person(id: mark.id)?.canBeMarked == true
-        }
-        if marked.isEmpty {
-            guard let markMove = aiMarkArmyMove(realmId: realmId) else { return nil }
-            _ = executeAIMove(markMove, forRealmId: realmId)
-            marked = aiMarkedByFaction[seat.id] ?? []
-        }
-        guard !marked.isEmpty, let dest = aiArmyDestination(factionId: seat.id) else { return nil }
-        return .sendArmy(row: dest.row, col: dest.col)
-    }
-
-    func aiCanTrain(target: String, realmId: String) -> Bool {
-        guard let seat = realmSeats.seats.first(where: { $0.id == realmId || $0.realmIds.contains(realmId) }) else {
-            return false
-        }
-        if let soldier = SoldierType.allCases.first(where: { $0.id == target }) {
-            return trainingProblem(soldier, faction: seat.id) == nil
-        }
-        if let specialist = SpecialistType.allCases.first(where: { $0.id == target }) {
-            return specialistTrainingProblem(specialist, faction: seat.id) == nil
-        }
-        return false
-    }
-
-    private func aiArmyDestination(factionId: String) -> (row: Int, col: Int)? {
-        let own = people.people.filter {
-            $0.factionId == factionId && $0.role == .soldier && $0.healthPercent > 0
-        }
-        let originRow = own.map(\.row).reduce(0, +) / Double(max(1, own.count))
-        let originCol = own.map(\.col).reduce(0, +) / Double(max(1, own.count))
-
-        let enemies = people.people.filter { enemy in
-            enemy.role == .soldier && enemy.healthPercent > 0 && enemy.factionId != factionId
-                && relation(between: factionId, and: enemy.factionId) == .enemy
-        }
-        if let nearest = enemies.min(by: {
-            hypot($0.row - originRow, $0.col - originCol) < hypot($1.row - originRow, $1.col - originCol)
-        }) {
-            return (
-                min(max(0, Int(nearest.row.rounded())), gameMap.rows - 1),
-                min(max(0, Int(nearest.col.rounded())), gameMap.cols - 1)
-            )
-        }
-        if let king = realmSeats.seats.first(where: {
-            $0.kingAlive && $0.id != factionId && relation(between: factionId, and: $0.id) == .enemy
-        }) {
-            return (
-                min(max(0, Int(king.kingRow.rounded())), gameMap.rows - 1),
-                min(max(0, Int(king.kingCol.rounded())), gameMap.cols - 1)
-            )
-        }
-        return nil
-    }
-
-    func findAIBuildSpot(objectId: String, nearRow: Int, nearCol: Int) -> (row: Int, col: Int)? {
-        let obj = ObjectCatalog.shared.object(id: objectId)
-        let catalogW = max(1, obj?.size.width ?? 1)
-        let catalogH = max(1, obj?.size.height ?? 1)
-        for radius in 3...16 {
-            for dr in -radius...radius {
-                for dc in -radius...radius where max(abs(dr), abs(dc)) == radius {
-                    let row = nearRow + dr
-                    let col = nearCol + dc
-                    guard let size = BuildRules.placementSize(
-                        objectId: objectId,
-                        row: row,
-                        col: col,
-                        map: gameMap,
-                        catalogWidth: catalogW,
-                        catalogHeight: catalogH
-                    ) else { continue }
-                    let width = size.width
-                    let height = size.height
-                    guard row >= 1, col >= 1, row + height < gameMap.rows, col + width < gameMap.cols else { continue }
-                    guard mapLogic.isFree(.surface, row: row, col: col, width: width, height: height) else { continue }
-                    if buildRuleViolation(objectId: objectId, row: row, col: col, width: width, height: height) != nil { continue }
-                    return (row, col)
-                }
-            }
-        }
-        return nil
-    }
 }

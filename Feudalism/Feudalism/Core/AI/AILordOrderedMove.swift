@@ -18,6 +18,8 @@ struct AILordOrderedMove: Codable, Equatable {
     /// Drugi kut pravokutnika (označi vojsku).
     var farRow: Int?
     var farCol: Int?
+    /// Cilj naredbe (neprijatelj, dvorac, grupa oznake…).
+    var targetId: String? = nil
 
     var cell: (row: Int, col: Int)? {
         guard let row, let col else { return nil }
@@ -61,6 +63,38 @@ struct AILordOrderedMove: Codable, Equatable {
 
     static func sendArmy(row: Int, col: Int) -> AILordOrderedMove {
         AILordOrderedMove(actionId: "action:send_army", row: row, col: col)
+    }
+
+    static func stance(_ stance: CombatStance) -> AILordOrderedMove {
+        AILordOrderedMove(actionId: stance == .sword ? "action:stance:sword" : "action:stance:shield")
+    }
+
+    static func rangedAttack(targetId: String, row: Int, col: Int) -> AILordOrderedMove {
+        AILordOrderedMove(actionId: "action:ranged_attack", row: row, col: col, targetId: targetId)
+    }
+
+    static func clearMark() -> AILordOrderedMove {
+        AILordOrderedMove(actionId: "action:clear_mark")
+    }
+
+    static func selectGroup(_ groupId: String) -> AILordOrderedMove {
+        AILordOrderedMove(actionId: "action:select_group:\(groupId)", targetId: groupId)
+    }
+
+    static func kingWander(on: Bool) -> AILordOrderedMove {
+        AILordOrderedMove(actionId: on ? "action:king_wander_on" : "action:king_wander_off")
+    }
+
+    static func diplomacy(_ actionId: String, targetFaction: String, row: Int, col: Int) -> AILordOrderedMove {
+        AILordOrderedMove(actionId: actionId, row: row, col: col, targetId: targetFaction)
+    }
+
+    static func depositGold() -> AILordOrderedMove {
+        AILordOrderedMove(actionId: "action:deposit_gold")
+    }
+
+    static func cellAction(_ actionId: String, row: Int, col: Int, targetId: String? = nil) -> AILordOrderedMove {
+        AILordOrderedMove(actionId: actionId, row: row, col: col, targetId: targetId)
     }
 
     static func train(_ targetId: String) -> AILordOrderedMove {

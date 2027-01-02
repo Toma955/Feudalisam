@@ -120,20 +120,27 @@ private func placeKing(
     }
     let pos = seatWorldPosition(row: CGFloat(snapshot.kingRow), col: CGFloat(snapshot.kingCol), rows: rows, cols: cols)
     let ground = groundY(gameMap: gameMap, row: snapshot.kingRow, col: snapshot.kingCol)
+    let roof: CGFloat = RealmSeat.castleContains(
+        castleRow: snapshot.castleRow,
+        castleCol: snapshot.castleCol,
+        row: Int(snapshot.kingRow.rounded()),
+        col: Int(snapshot.kingCol.rounded())
+    ) ? CastleWalk.castleRoofWalkHeight : 0
+    let stand = ground + roof
     if snapshot.alive {
         let bob = snapshot.moving ? CGFloat(abs(sin(snapshot.walkPhase * 2))) * 0.04 : CGFloat(sin(snapshot.walkPhase)) * 0.012
-        king.position = SCNVector3(pos.x, ground + bob, pos.z)
+        king.position = SCNVector3(pos.x, stand + bob, pos.z)
         king.eulerAngles = SCNVector3(0, snapshot.facing, 0)
         king.opacity = 1
         poseKing(king, moving: snapshot.moving, phase: snapshot.walkPhase)
     } else {
-        king.position = SCNVector3(pos.x, ground + 0.15, pos.z)
+        king.position = SCNVector3(pos.x, stand + 0.15, pos.z)
         king.eulerAngles = SCNVector3(Float.pi / 2, Float(snapshot.facing), 0)
         king.opacity = 0.45
         poseKing(king, moving: false, phase: 0)
     }
     syncKingSelectionRing(on: king, marked: marked && snapshot.alive)
-    placeHealthBar(in: node, at: pos, percent: snapshot.healthPercent, ground: ground)
+    placeHealthBar(in: node, at: pos, percent: snapshot.healthPercent, ground: stand)
 }
 
 private func syncKingSelectionRing(on king: SCNNode, marked: Bool) {

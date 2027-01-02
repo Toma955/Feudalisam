@@ -44,6 +44,7 @@ enum EarthTiles {
     private static var atlasCache: NSImage?
     private static var undergroundFloorCache: NSImage?
     private static var previewCache: NSImage?
+    private static var splatCache: [String: NSImage] = [:]
 
     /// Dekodira teksture i složi atlas, podzemlje i pregled. Zove se dok traje uvodno učitavanje.
     static func prepare() {
@@ -94,6 +95,13 @@ enum EarthTiles {
     /// Jedan teksel po ćeliji: koja varijanta tla prevladava. Susjedi ne smiju dobiti istu (kad imamo ≥2).
     static func splat(rows: Int, cols: Int, salt: Int = 1) -> NSImage? {
         guard rows > 0, cols > 0 else { return nil }
+        let cacheKey = "\(rows)x\(cols)x\(salt)"
+        cacheLock.lock()
+        if let cached = splatCache[cacheKey] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
         let variantCount = min(3, max(1, tileCount))
         var pick = Array(repeating: 0, count: rows * cols)
         for row in 0..<rows {
@@ -127,7 +135,11 @@ enum EarthTiles {
             }
         }
         guard let cg = ctx.makeImage() else { return nil }
-        return NSImage(cgImage: cg, size: NSSize(width: cols, height: rows))
+        let image = NSImage(cgImage: cg, size: NSSize(width: cols, height: rows))
+        cacheLock.lock()
+        splatCache[cacheKey] = image
+        cacheLock.unlock()
+        return image
     }
 
     private static func cellVariant(row: Int, col: Int, salt: Int, variantCount: Int) -> Int {

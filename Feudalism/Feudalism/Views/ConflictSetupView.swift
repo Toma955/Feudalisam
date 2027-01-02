@@ -52,6 +52,7 @@ struct ConflictSetupView: View {
     @State private var initialFood: Int = StartingResources.soloBasic.food
     @State private var initialHop: Int = StartingResources.soloBasic.hop
     @State private var initialHay: Int = StartingResources.soloBasic.hay
+    @State private var showQuickMatchSetup = false
 
     private let cardSide: CGFloat = 96
 
@@ -74,6 +75,29 @@ struct ConflictSetupView: View {
     }
 
     var body: some View {
+        Group {
+            if showQuickMatchSetup {
+                QuickMatchSetupView(
+                    onBack: { showQuickMatchSetup = false },
+                    onStarted: {
+                        showQuickMatchSetup = false
+                        isPresented = false
+                    }
+                )
+                .environmentObject(gameState)
+            } else {
+                conflictSetupBody
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 16)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { applyResourcePreset(.basic) }
+        .onDisappear { loadToken = UUID() }
+    }
+
+    private var conflictSetupBody: some View {
         VStack(spacing: 12) {
             header
             Group {
@@ -91,16 +115,11 @@ struct ConflictSetupView: View {
             }
             ConflictSetupBottomBar(
                 selection: barSelection,
+                recordingOn: gameState.recordThisMatch,
                 canStart: canStart,
                 loadProgress: loadProgress
             ) { selectBarItem($0) }
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { applyResourcePreset(.basic) }
-        .onDisappear { loadToken = UUID() }
     }
 
     private var header: some View {
@@ -115,7 +134,24 @@ struct ConflictSetupView: View {
             }
             Spacer(minLength: 8)
             Button {
-                startQuickMatch()
+                gameState.recordThisMatch.toggle()
+            } label: {
+                Label(
+                    gameState.recordThisMatch
+                        ? LocalizedStrings.string(for: "conflict_record_on", language: gameState.appLanguage)
+                        : LocalizedStrings.string(for: "conflict_record", language: gameState.appLanguage),
+                    systemImage: gameState.recordThisMatch ? "record.circle.fill" : "record.circle"
+                )
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(gameState.recordThisMatch ? .black : .white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(gameState.recordThisMatch ? Color.yellow : Color.white.opacity(0.1), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(LocalizedStrings.string(for: "solo_record", language: gameState.appLanguage))
+            Button {
+                showQuickMatchSetup = true
             } label: {
                 Text(LocalizedStrings.string(for: "conflict_quick_match", language: gameState.appLanguage))
                     .font(.system(size: 13, weight: .semibold))
@@ -361,10 +397,16 @@ struct ConflictSetupView: View {
     private func selectBarItem(_ item: ConflictSetupBarItem) {
         switch item {
         case .back:
-            withAnimation(.easeInOut(duration: 0.28)) { isPresented = false }
+            if showQuickMatchSetup {
+                showQuickMatchSetup = false
+            } else {
+                withAnimation(.easeInOut(duration: 0.28)) { isPresented = false }
+            }
         case .start:
             guard canStart else { return }
             startSelected()
+        case .record:
+            gameState.recordThisMatch.toggle()
         case .maps:
             barSelection = .maps
             page = .maps
@@ -487,18 +529,6 @@ struct ConflictSetupView: View {
             guard loadToken == token else { return }
             loadProgress = min(0.99, max(loadProgress, value))
         }
-    }
-
-    private func startQuickMatch() {
-        let playerName = gameState.playerProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let profile = AILordProfileStore.shared.realmLordProfiles.first
-        AudioManager.shared.stopIntroSoundtrack()
-        gameState.startQuickConflict(
-            humanName: playerName,
-            aiProfile: profile,
-            language: gameState.appLanguage
-        )
-        isPresented = false
     }
 
     private func startSelected() {

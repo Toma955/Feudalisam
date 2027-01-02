@@ -17,11 +17,16 @@ struct AILordVocabulary: Codable, Equatable {
 
     static let current = build(from: .current)
 
-    /// Potezi vojnika koje igrač ima: označi, pošalji, obuči svaku vrstu.
-    /// Borba je automatska kad su vojnici u dometu — nema zasebnog napada.
+    /// Potezi vojnika koje igrač ima: označi, pošalji, stav, napad iz daljine, obuči svaku vrstu.
     static var startingSoldierActions: [String] {
-        ["action:mark_army", "action:send_army"]
-            + SoldierType.allCases.map { "action:train:\($0.id)" }
+        [
+            "action:mark_army",
+            "action:send_army",
+            "action:stance:sword",
+            "action:stance:shield",
+            "action:ranged_attack",
+            "action:clear_mark"
+        ] + SoldierType.allCases.map { "action:train:\($0.id)" }
     }
 
     func index(of token: String) -> Int? {

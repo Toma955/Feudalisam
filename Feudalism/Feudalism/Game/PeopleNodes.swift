@@ -85,8 +85,12 @@ func syncPeople(on root: SCNNode, snapshots: [PersonRenderSnapshot], rows: Int, 
             }
         }
         parts["soldierHealth"]?.removeFromParentNode()
-        syncSoldierHealthCircle(on: person, snapshot: snap, existing: parts["healthCircle"])
-        syncSelectionRing(on: person, snapshot: snap, existing: parts["selectionRing"])
+        if !snap.marked {
+            parts["healthCircle"]?.removeFromParentNode()
+            parts["selectionRing"]?.removeFromParentNode()
+        }
+        syncSoldierHealthCircle(on: person, snapshot: snap, existing: snap.marked ? parts["healthCircle"] : nil)
+        syncSelectionRing(on: person, snapshot: snap, existing: snap.marked ? parts["selectionRing"] : nil)
     }
 }
 
@@ -213,6 +217,27 @@ private func makeHealthCircleGeometry(share: Double) -> SCNGeometry {
     return geometry
 }
 
+/// Zajednička geometrija prstena: svaki označeni vojnik dijeli isti torus, umjesto novog po liku.
+private let soldierSelectionRingGeometry: SCNGeometry = {
+    let ring = SCNTorus(ringRadius: 0.58, pipeRadius: 0.025)
+    let mat = SCNMaterial()
+    mat.diffuse.contents = NSColor(red: 0.95, green: 0.95, blue: 0.92, alpha: 1)
+    mat.emission.contents = NSColor(red: 0.7, green: 0.7, blue: 0.66, alpha: 1)
+    mat.lightingModel = .constant
+    ring.materials = [mat]
+    return ring
+}()
+
+private let otherSelectionRingGeometry: SCNGeometry = {
+    let ring = SCNTorus(ringRadius: 0.42, pipeRadius: 0.045)
+    let mat = SCNMaterial()
+    mat.diffuse.contents = NSColor(red: 0.25, green: 0.9, blue: 0.4, alpha: 1)
+    mat.emission.contents = NSColor(red: 0.2, green: 0.75, blue: 0.35, alpha: 1)
+    mat.lightingModel = .constant
+    ring.materials = [mat]
+    return ring
+}()
+
 /// Oznaka odabira ostaje odvojena od kruga zdravlja. Vojnik ima tanji vanjski prsten, ostali zelenu aureolu.
 private func syncSelectionRing(on person: SCNNode, snapshot: PersonRenderSnapshot, existing: SCNNode? = nil) {
     let existing = existing ?? person.childNode(withName: "selectionRing", recursively: false)
@@ -220,23 +245,13 @@ private func syncSelectionRing(on person: SCNNode, snapshot: PersonRenderSnapsho
         existing?.removeFromParentNode()
         return
     }
-    if existing != nil { return }
-    let soldier = snapshot.role == .soldier
-    let ring = SCNTorus(
-        ringRadius: soldier ? 0.58 : 0.42,
-        pipeRadius: soldier ? 0.025 : 0.045
-    )
-    let mat = SCNMaterial()
-    if soldier {
-        mat.diffuse.contents = NSColor(red: 0.95, green: 0.95, blue: 0.92, alpha: 1)
-        mat.emission.contents = NSColor(red: 0.7, green: 0.7, blue: 0.66, alpha: 1)
-    } else {
-        mat.diffuse.contents = NSColor(red: 0.25, green: 0.9, blue: 0.4, alpha: 1)
-        mat.emission.contents = NSColor(red: 0.2, green: 0.75, blue: 0.35, alpha: 1)
+    if let existing {
+        if existing.geometry == nil {
+            existing.geometry = snapshot.role == .soldier ? soldierSelectionRingGeometry : otherSelectionRingGeometry
+        }
+        return
     }
-    mat.lightingModel = .constant
-    ring.materials = [mat]
-    let node = SCNNode(geometry: ring)
+    let node = SCNNode(geometry: snapshot.role == .soldier ? soldierSelectionRingGeometry : otherSelectionRingGeometry)
     node.name = "selectionRing"
     node.position = SCNVector3(0, 0.06, 0)
     node.categoryBitMask = 1

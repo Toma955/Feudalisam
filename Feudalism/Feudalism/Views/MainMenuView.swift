@@ -15,7 +15,7 @@ private let buttonCornerRadius: CGFloat = 16
 private let postavkeCategoryIconSize: CGFloat = 38
 /// Okomiti izbornik – stane bez skrola, ostavlja mjesta islandu gore.
 private let menuPanelMaxWidth: CGFloat = 520
-private let menuPanelMaxHeight: CGFloat = 590
+private let menuPanelMaxHeight: CGFloat = 704
 private let menuTileWidth: CGFloat = 440
 private let menuTileHeight: CGFloat = 54
 private let postavkePanelMaxWidth: CGFloat = 1500
@@ -36,6 +36,7 @@ struct MainMenuView: View {
     @State private var showGameSetup = false
     @State private var showSoloSetup = false
     @State private var showCampaign = false
+    @State private var showQuickMatchSetup = false
     @State private var showAILords = false
     @State private var showMapEditorChoice = false
     @State private var showAbout = false
@@ -93,6 +94,22 @@ struct MainMenuView: View {
                             insertion: .opacity.combined(with: .scale(scale: 0.92)),
                             removal: .opacity.combined(with: .scale(scale: 0.92))
                         ))
+                } else if showQuickMatchSetup {
+                    QuickMatchSetupView(
+                        onBack: {
+                            withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) {
+                                showQuickMatchSetup = false
+                            }
+                        },
+                        onStarted: {
+                            showQuickMatchSetup = false
+                        }
+                    )
+                    .environmentObject(gameState)
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .scale(scale: 0.92)),
+                        removal: .opacity.combined(with: .scale(scale: 0.92))
+                    ))
                 } else if showAILords {
                     AILordsMenuView(isPresented: $showAILords)
                         .environmentObject(gameState)
@@ -136,6 +153,7 @@ struct MainMenuView: View {
             .animation(.easeInOut(duration: menuPostavkeTransitionDuration), value: showPostavke)
             .animation(.easeInOut(duration: menuPostavkeTransitionDuration), value: showSoloSetup)
             .animation(.easeInOut(duration: menuPostavkeTransitionDuration), value: showCampaign)
+            .animation(.easeInOut(duration: menuPostavkeTransitionDuration), value: showQuickMatchSetup)
             .animation(.easeInOut(duration: menuPostavkeTransitionDuration), value: showAILords)
             .animation(.easeInOut(duration: menuPostavkeTransitionDuration), value: showMapEditorChoice)
             .animation(.easeInOut(duration: menuPostavkeTransitionDuration), value: showAbout)
@@ -280,7 +298,7 @@ struct MainMenuView: View {
     }
 
     private var isHomeDock: Bool {
-        !showPostavke && !showSoloSetup && !showCampaign && !showAILords
+        !showPostavke && !showSoloSetup && !showCampaign && !showQuickMatchSetup && !showAILords
             && !showMapEditorChoice && !showAbout && islandPage == .none
     }
 
@@ -323,6 +341,7 @@ struct MainMenuView: View {
     private func openTrainingMapSetup() {
         showPostavke = false
         showCampaign = false
+        showQuickMatchSetup = false
         showAILords = false
         showMapEditorChoice = false
         showAbout = false
@@ -355,6 +374,7 @@ struct MainMenuView: View {
             showPostavke = false
             showSoloSetup = false
             showCampaign = false
+            showQuickMatchSetup = false
             showAILords = false
             showMapEditorChoice = false
             showAbout = false
@@ -366,6 +386,14 @@ struct MainMenuView: View {
         VStack(spacing: 8) {
             dockTile(title: L("menu_solo"), icon: "play.circle.fill", id: "menu_solo") {
                 withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) { showSoloSetup = true }
+            }
+            dockTile(
+                title: L("menu_quick_game"),
+                icon: "flag.2.crossed.fill",
+                id: "menu_quick_game",
+                help: L("menu_quick_game_help")
+            ) {
+                openQuickMatchSetupFromMenu()
             }
             dockTile(title: L("menu_campaign"), icon: "shield.lefthalf.filled", id: "menu_campaign") {
                 withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) { showCampaign = true }
@@ -743,6 +771,7 @@ struct MainMenuView: View {
         if islandPage != .none { return 720 }
         if showMapEditorChoice { return 1280 }
         if showCampaign { return 980 }
+        if showQuickMatchSetup { return 980 }
         return menuPanelMaxWidth
     }
 
@@ -751,6 +780,7 @@ struct MainMenuView: View {
         if showSoloSetup { return soloPanelHeight }
         if showAILords { return 820 }
         if showCampaign { return historyPanelHeight }
+        if showQuickMatchSetup { return historyPanelHeight }
         if showAbout { return 860 }
         if showMapEditorChoice { return 920 }
         if islandPage == .history { return 980 }
@@ -760,7 +790,14 @@ struct MainMenuView: View {
         return menuPanelMaxHeight
     }
 
-    private func dockTile(title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
+    /// Brza igra s početnog zaslona: prvo izbor AI lorda i snimanja, isti izbornik kao žuti gumb u Sukobu.
+    private func openQuickMatchSetupFromMenu() {
+        withAnimation(.easeInOut(duration: menuPostavkeTransitionDuration)) {
+            showQuickMatchSetup = true
+        }
+    }
+
+    private func dockTile(title: String, icon: String, id: String, help: String? = nil, action: @escaping () -> Void) -> some View {
         Button {
             if showExitConfirmation {
                 withAnimation(.easeOut(duration: 0.18)) { showExitConfirmation = false }
@@ -785,7 +822,7 @@ struct MainMenuView: View {
         }
         .buttonStyle(PlainMenuButtonStyle())
         .accessibilityIdentifier(id)
-        .help(title)
+        .help(help ?? title)
     }
 
     private var exitTile: some View {

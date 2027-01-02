@@ -55,10 +55,14 @@ enum EarthGroundMaterial {
         )
         material.program = program
         material.setValue(pack, forKey: "earthPack")
+        let atlasStarted = QuickMatchStartLog.now()
         let atlas = EarthTiles.colorAtlas() ?? NSImage(size: NSSize(width: 4, height: 4))
+        QuickMatchStartLog.logSceneWait("terrain color atlas", stepStartedAt: atlasStarted)
         let split = preview ? 1 : TerrainCover.split
+        let splatStarted = QuickMatchStartLog.now()
         let splatImage = EarthTiles.splat(rows: max(2, rows * split), cols: max(2, cols * split), salt: preview ? 4 : 1)
             ?? NSImage(size: NSSize(width: 4, height: 4))
+        QuickMatchStartLog.logSceneWait("terrain splat image", stepStartedAt: splatStarted)
         let coverImage = (!preview ? coverMap.flatMap { TerrainCover.blendImage(gameMap: $0) } : nil)
             ?? TerrainCover.emptyImage()
         let mineralImage = (!preview ? coverMap.flatMap { TerrainCover.mineralImage(gameMap: $0) } : nil)
@@ -150,28 +154,41 @@ private final class EarthGroundLog: NSObject, SCNProgramDelegate {
 
 /// Postojeće slike kamena i hrđavog željeza. Ako datoteka nedostaje, shader i dalje crta stijenu i rudu.
 private enum TerrainSurfaceTextures {
+    private static var rockColorCache: NSImage?
+    private static var rockHeightCache: NSImage?
+    private static var rustColorCache: NSImage?
+
     static func rockColor() -> NSImage {
-        load("Rock030_1K-JPG_Color", folders: [
+        if let rockColorCache { return rockColorCache }
+        let image = load("Rock030_1K-JPG_Color", folders: [
             "Core/Objects/Textures/goods/stone",
             "Objects/Textures/goods/stone",
             "Textures/goods/stone"
         ], fallback: NSColor(calibratedRed: 0.46, green: 0.44, blue: 0.40, alpha: 1))
+        rockColorCache = image
+        return image
     }
 
     static func rockHeight() -> NSImage {
-        load("Rock030_1K-JPG_Displacement", folders: [
+        if let rockHeightCache { return rockHeightCache }
+        let image = load("Rock030_1K-JPG_Displacement", folders: [
             "Core/Objects/Textures/goods/stone",
             "Objects/Textures/goods/stone",
             "Textures/goods/stone"
         ], fallback: NSColor(calibratedWhite: 0.5, alpha: 1))
+        rockHeightCache = image
+        return image
     }
 
     static func rustColor() -> NSImage {
-        load("Metal053C_1K-JPG_Color", folders: [
+        if let rustColorCache { return rustColorCache }
+        let image = load("Metal053C_1K-JPG_Color", folders: [
             "Core/Objects/Textures/goods/metal",
             "Objects/Textures/goods/metal",
             "Textures/goods/metal"
         ], fallback: NSColor(calibratedRed: 0.62, green: 0.32, blue: 0.18, alpha: 1))
+        rustColorCache = image
+        return image
     }
 
     private static func load(_ name: String, folders: [String], fallback: NSColor) -> NSImage {

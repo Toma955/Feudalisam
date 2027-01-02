@@ -126,21 +126,19 @@ struct GroupBarArrowsClearTests {
         #expect(melee.people.person(id: "b-sword")!.healthPercent < 100)
     }
 
-    @Test("sending marked soldiers clears the selection")
-    func sendClearsSelection() {
+    @Test("sending marked soldiers keeps the selection")
+    func sendKeepsSelection() {
         let state = makeMatch()
         state.bindMatchRuntimes()
         state.people.add(soldier(id: "a-sword", faction: "alpha", row: 20, col: 20, type: .swordsman))
         state.people.add(soldier(id: "a-bow", faction: "alpha", row: 20, col: 21, type: .archer))
         state.markClickedPerson(id: "a-sword")
         state.markedPeople.append(MarkedPerson(id: "a-bow", name: "Strijelac", colorHex: "FFFFFF"))
-        state.groundMark = GroundMark(originRow: 19, originCol: 19, farRow: 21, farCol: 22)
         #expect(state.markedPeople.count == 2)
         state.sendMarkedSoldiers(row: 28, col: 28)
         #expect(state.people.person(id: "a-sword")?.activity == .soldierMoving)
         #expect(state.people.person(id: "a-bow")?.activity == .soldierMoving)
-        #expect(state.markedPeople.isEmpty)
-        #expect(state.groundMark == nil)
+        #expect(Set(state.markedPeople.map(\.id)) == Set(["a-sword", "a-bow"]))
     }
 
     private func makeMatch() -> GameState {

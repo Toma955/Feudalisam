@@ -54,7 +54,7 @@ struct CombatTests {
         let ordered = state.people.person(id: "a-sword")!
         #expect(ordered.activity == .soldierMoving)
         #expect(ordered.targetRow != start.row || ordered.targetCol != start.col)
-        #expect(state.markedPeople.isEmpty)
+        #expect(state.markedPeople.map(\.id) == ["a-sword"])
         #expect(state.groundMark == nil)
         state.people.advance(dt: 1)
         let walked = state.people.person(id: "a-sword")!

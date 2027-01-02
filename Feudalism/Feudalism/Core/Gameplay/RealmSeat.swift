@@ -35,8 +35,12 @@ struct RealmSeat: Equatable, Codable {
     /// Kad je true, kralj sam bira nove točke oko dvorca. Isključeno = stoji (osim naredbe).
     var wandersRandomly: Bool
 
-    /// Tlocrt kocke dvorca na karti (ćelije). Unutra se ne gradi.
+    /// Tlocrt kocke dvorca na karti (ćelije). Unutra se ne gradi. Krov je hodajući.
     var castleFootprint: (row: Int, col: Int, width: Int, height: Int) {
+        Self.castleFootprint(castleRow: castleRow, castleCol: castleCol)
+    }
+
+    static func castleFootprint(castleRow: Double, castleCol: Double) -> (row: Int, col: Int, width: Int, height: Int) {
         let w = ObjectDimensions.castle.cellWidth
         let h = ObjectDimensions.castle.cellHeight
         let row0 = Int(floor(castleRow - Double(h) / 2.0 + 0.5))
@@ -48,6 +52,36 @@ struct RealmSeat: Equatable, Codable {
         let fp = castleFootprint
         return row >= fp.row && row < fp.row + fp.height
             && col >= fp.col && col < fp.col + fp.width
+    }
+
+    func castleContains(row: Double, col: Double) -> Bool {
+        castleContains(row: Int(row.rounded()), col: Int(col.rounded()))
+    }
+
+    static func castleContains(castleRow: Double, castleCol: Double, row: Int, col: Int) -> Bool {
+        let fp = castleFootprint(castleRow: castleRow, castleCol: castleCol)
+        return row >= fp.row && row < fp.row + fp.height
+            && col >= fp.col && col < fp.col + fp.width
+    }
+
+    /// Najbliža ćelija krova vlastitog dvorca.
+    func nearestRoofCell(toRow row: Int, toCol col: Int) -> (row: Int, col: Int) {
+        let fp = castleFootprint
+        let r = min(max(row, fp.row), fp.row + fp.height - 1)
+        let c = min(max(col, fp.col), fp.col + fp.width - 1)
+        return (r, c)
+    }
+
+    func roofCells() -> [(row: Int, col: Int)] {
+        let fp = castleFootprint
+        var cells: [(row: Int, col: Int)] = []
+        cells.reserveCapacity(fp.width * fp.height)
+        for r in fp.row..<(fp.row + fp.height) {
+            for c in fp.col..<(fp.col + fp.width) {
+                cells.append((r, c))
+            }
+        }
+        return cells
     }
 
     func castleOverlaps(row: Int, col: Int, width: Int, height: Int) -> Bool {
@@ -210,9 +244,9 @@ final class RealmSeatRuntime {
             kingAlive: true,
             isPlayerFaction: true
         )
-        let beside = min(cols - 2, Int(centerCol.rounded()) + 6)
-        seat.kingRow = centerRow
-        seat.kingCol = Double(beside)
+        let roof = seat.nearestRoofCell(toRow: Int(centerRow.rounded()), toCol: Int(centerCol.rounded()))
+        seat.kingRow = Double(roof.row)
+        seat.kingCol = Double(roof.col)
         let next = randomWanderTarget(for: seat, rows: rows, cols: cols)
         seat.destinationRow = next.row
         seat.destinationCol = next.col
@@ -239,7 +273,6 @@ final class RealmSeatRuntime {
             let name = factionName(id: key, members: members, groups: groups)
             let color = members.first?.colorHex ?? "8B4513"
             let player = members.contains { $0.id == playerRealmId }
-            let startCol = min(cols - 2, point.col + 2)
             return RealmSeat(
                 id: key,
                 realmIds: members.map(\.id),
@@ -248,9 +281,9 @@ final class RealmSeatRuntime {
                 castleRow: Double(point.row),
                 castleCol: Double(point.col),
                 kingRow: Double(point.row),
-                kingCol: Double(startCol),
+                kingCol: Double(point.col),
                 destinationRow: point.row,
-                destinationCol: startCol,
+                destinationCol: point.col,
                 patrolIndex: 0,
                 pauseRemaining: 0,
                 walkPhase: Double(index),
@@ -299,13 +332,38 @@ final class RealmSeatRuntime {
         publish()
     }
 
-    /// Stavi živog kralja na ćeliju i zaustavi nasumični hod. Za vježbu uz vojsku.
+    /// Spremljeni kralj koji nije na krovu vlastitog dvorca vraća se na krov.
+    func snapKingsOntoOwnRoofs() {
+        lock.lock()
+        var next = _seats
+        lock.unlock()
+        var changed = false
+        for i in next.indices {
+            guard next[i].kingAlive else { continue }
+            if next[i].castleContains(row: next[i].kingRow, col: next[i].kingCol) { continue }
+            let roof = next[i].nearestRoofCell(
+                toRow: Int(next[i].kingRow.rounded()),
+                toCol: Int(next[i].kingCol.rounded())
+            )
+            next[i].kingRow = Double(roof.row)
+            next[i].kingCol = Double(roof.col)
+            next[i].destinationRow = roof.row
+            next[i].destinationCol = roof.col
+            changed = true
+        }
+        guard changed else { return }
+        replaceSeats(next)
+        publish()
+    }
+
+    /// Stavi živog kralja na ćeliju krova i zaustavi nasumični hod.
     func placeKing(factionId: String, row: Double, col: Double, wander: Bool) {
         let ok = mutateSeat(where: { $0.id == factionId && $0.kingAlive }) { seat in
-            seat.kingRow = row
-            seat.kingCol = col
-            seat.destinationRow = Int(row.rounded())
-            seat.destinationCol = Int(col.rounded())
+            let roof = seat.nearestRoofCell(toRow: Int(row.rounded()), toCol: Int(col.rounded()))
+            seat.kingRow = Double(roof.row)
+            seat.kingCol = Double(roof.col)
+            seat.destinationRow = roof.row
+            seat.destinationCol = roof.col
             seat.pauseRemaining = 0
             seat.wandersRandomly = wander
         }
@@ -332,15 +390,17 @@ final class RealmSeatRuntime {
         moveKing(factionId: seat.id, toRow: row, col: col, rows: rows, cols: cols)
     }
 
-    /// Pošalji kralja bilo koje frakcije na ćeliju (AI ili igrač).
+    /// Pošalji kralja bilo koje frakcije na ćeliju. Kralj ostaje na krovu svog dvorca.
     func moveKing(factionId: String, toRow row: Int, col: Int, rows: Int, cols: Int) {
         let targetRow = min(max(1, row), rows - 2)
         let targetCol = min(max(1, col), cols - 2)
-        guard !cellBlocksPassage(targetRow, targetCol) else { return }
+        guard let seat = seats.first(where: { $0.id == factionId && $0.kingAlive }) else { return }
+        let roof = seat.nearestRoofCell(toRow: targetRow, toCol: targetCol)
+        guard !kingCellBlocked(seat, row: roof.row, col: roof.col) else { return }
         _ = mutateSeat(where: { $0.id == factionId && $0.kingAlive }) { seat in
             seat.pauseRemaining = 0
-            seat.destinationRow = targetRow
-            seat.destinationCol = targetCol
+            seat.destinationRow = roof.row
+            seat.destinationCol = roof.col
         }
     }
 
@@ -357,8 +417,12 @@ final class RealmSeatRuntime {
             _seats[i].destinationRow = wander.row
             _seats[i].destinationCol = wander.col
         } else {
-            _seats[i].destinationRow = Int(_seats[i].kingRow.rounded())
-            _seats[i].destinationCol = Int(_seats[i].kingCol.rounded())
+            let roof = _seats[i].nearestRoofCell(
+                toRow: Int(_seats[i].kingRow.rounded()),
+                toCol: Int(_seats[i].kingCol.rounded())
+            )
+            _seats[i].destinationRow = roof.row
+            _seats[i].destinationCol = roof.col
         }
         lock.unlock()
         publish()
@@ -408,6 +472,19 @@ final class RealmSeatRuntime {
         for i in next.indices {
             guard next[i].kingAlive else { continue }
             var seat = next[i]
+            if !seat.castleContains(row: seat.kingRow, col: seat.kingCol) {
+                let roof = seat.nearestRoofCell(
+                    toRow: Int(seat.kingRow.rounded()),
+                    toCol: Int(seat.kingCol.rounded())
+                )
+                seat.kingRow = Double(roof.row)
+                seat.kingCol = Double(roof.col)
+            }
+            if !seat.castleContains(row: seat.destinationRow, col: seat.destinationCol) {
+                let roof = seat.nearestRoofCell(toRow: seat.destinationRow, toCol: seat.destinationCol)
+                seat.destinationRow = roof.row
+                seat.destinationCol = roof.col
+            }
             let targetRow = Double(seat.destinationRow)
             let targetCol = Double(seat.destinationCol)
             let dRow = targetRow - seat.kingRow
@@ -436,7 +513,7 @@ final class RealmSeatRuntime {
             let step = min(aim, speedCellsPerSecond * dt)
             let nextRow = seat.kingRow + aimRow / aim * step
             let nextCol = seat.kingCol + aimCol / aim * step
-            if let slid = slideAroundObjects(fromRow: seat.kingRow, fromCol: seat.kingCol, toRow: nextRow, toCol: nextCol) {
+            if let slid = slideAroundObjects(seat: seat, fromRow: seat.kingRow, fromCol: seat.kingCol, toRow: nextRow, toCol: nextCol) {
                 seat.kingRow = slid.row
                 seat.kingCol = slid.col
             } else if seat.wandersRandomly {
@@ -444,8 +521,12 @@ final class RealmSeatRuntime {
                 seat.destinationRow = wander.row
                 seat.destinationCol = wander.col
             } else {
-                seat.destinationRow = Int(seat.kingRow.rounded())
-                seat.destinationCol = Int(seat.kingCol.rounded())
+                let roof = seat.nearestRoofCell(
+                    toRow: Int(seat.kingRow.rounded()),
+                    toCol: Int(seat.kingCol.rounded())
+                )
+                seat.destinationRow = roof.row
+                seat.destinationCol = roof.col
             }
             next[i] = seat
             changed = true
@@ -454,44 +535,47 @@ final class RealmSeatRuntime {
         if changed { publish() }
     }
 
-    /// Nova točka oko dvorca, izvan same kocke, dovoljno daleko od trenutnog mjesta.
+    /// Nova točka na krovu vlastitog dvorca, dovoljno daleko od trenutnog mjesta.
     private func randomWanderTarget(for seat: RealmSeat, rows: Int, cols: Int) -> (row: Int, col: Int) {
-        let baseRow = seat.castleRow
-        let baseCol = seat.castleCol
-        var row = Int(baseRow.rounded())
-        var col = Int(baseCol.rounded())
-        for _ in 0..<8 {
-            let radius = Double.random(in: 7...18)
-            let angle = Double.random(in: 0..<(2 * .pi))
-            let candidateRow = Int((baseRow + sin(angle) * radius).rounded())
-            let candidateCol = Int((baseCol + cos(angle) * radius).rounded())
-            let clampedRow = min(max(1, candidateRow), max(1, rows - 2))
-            let clampedCol = min(max(1, candidateCol), max(1, cols - 2))
-            let fromKing = hypot(Double(clampedRow) - seat.kingRow, Double(clampedCol) - seat.kingCol)
-            if fromKing >= 4, !cellBlocksPassage(clampedRow, clampedCol) {
-                return (clampedRow, clampedCol)
-            }
-            row = clampedRow
-            col = clampedCol
+        let roof = seat.roofCells().filter { cell in
+            cell.row >= 1 && cell.col >= 1 && cell.row <= rows - 2 && cell.col <= cols - 2
+                && !kingCellBlocked(seat, row: cell.row, col: cell.col)
         }
-        return (row, col)
+        guard !roof.isEmpty else {
+            return seat.nearestRoofCell(
+                toRow: Int(seat.castleRow.rounded()),
+                toCol: Int(seat.castleCol.rounded())
+            )
+        }
+        for _ in 0..<8 {
+            let pick = roof.randomElement() ?? roof[0]
+            let fromKing = hypot(Double(pick.row) - seat.kingRow, Double(pick.col) - seat.kingCol)
+            if fromKing >= 1.5 { return pick }
+        }
+        return roof.randomElement() ?? roof[0]
     }
 
     private func cellBlocksPassage(_ row: Int, _ col: Int) -> Bool {
         blocksCell?(row, col) ?? false
     }
 
-    /// Korak koji ulazi u objekt se reže. Nil znači da nema slobodnog smjera.
-    private func slideAroundObjects(fromRow: Double, fromCol: Double, toRow: Double, toCol: Double) -> (row: Double, col: Double)? {
+    /// Kralj hoda samo po krovu svog dvorca. Zgrada i teren i dalje zatvaraju ćeliju.
+    private func kingCellBlocked(_ seat: RealmSeat, row: Int, col: Int) -> Bool {
+        if !seat.castleContains(row: row, col: col) { return true }
+        return cellBlocksPassage(row, col)
+    }
+
+    /// Korak koji ulazi u objekt ili silazi s krova se reže. Nil znači da nema slobodnog smjera.
+    private func slideAroundObjects(seat: RealmSeat, fromRow: Double, fromCol: Double, toRow: Double, toCol: Double) -> (row: Double, col: Double)? {
         let nowR = Int(fromRow.rounded())
         let nowC = Int(fromCol.rounded())
         let nextR = Int(toRow.rounded())
         let nextC = Int(toCol.rounded())
-        let entering = (nextR != nowR || nextC != nowC) && cellBlocksPassage(nextR, nextC)
+        let entering = (nextR != nowR || nextC != nowC) && kingCellBlocked(seat, row: nextR, col: nextC)
         guard entering else { return (toRow, toCol) }
 
-        let rowOpen = nextR == nowR || !cellBlocksPassage(nextR, nowC)
-        let colOpen = nextC == nowC || !cellBlocksPassage(nowR, nextC)
+        let rowOpen = nextR == nowR || !kingCellBlocked(seat, row: nextR, col: nowC)
+        let colOpen = nextC == nowC || !kingCellBlocked(seat, row: nowR, col: nextC)
         if rowOpen && !colOpen { return (toRow, fromCol) }
         if colOpen && !rowOpen { return (fromRow, toCol) }
         if rowOpen && colOpen {
@@ -553,10 +637,7 @@ extension GameState {
         guard !isMapEditorMode, isLevelReady, !isShowingMainMenu, realmSeats.seats.isEmpty else { return }
         realmSeats.blocksCell = { [weak self] row, col in
             guard let self else { return true }
-            // Dvorac nije Placement na mapi — tlocrt kocke ipak zatvara hod.
-            if self.realmSeats.seats.contains(where: { $0.castleContains(row: row, col: col) }) {
-                return true
-            }
+            // Krov dvorca je hodajući. Kralj se drži krova u `kingCellBlocked`.
             // Zgrade + neprohodan teren (rijeka, jezero, more, močvara).
             return self.mapLogic.movementCost(.surface, row: row, col: col) == nil
         }
@@ -581,6 +662,7 @@ extension GameState {
         }
         spawnStartingPeople()
         if isQuickMatchPractice {
+            QuickMatchStartLog.log("seats spawned, count=\(realmSeats.seats.count), kings=\(realmSeats.seats.filter(\.kingAlive).count)")
             placeQuickMatchPracticeArmies()
         }
         if !isGamePaused, isLevelReady, !isShowingMainMenu {
@@ -588,10 +670,16 @@ extension GameState {
         }
     }
 
-    /// Velika mješovita vojska i kralj uz nju, razmaknuti da igrač vježba slanje i borbu.
+    /// Velika mješovita vojska razmaknuta od dvorca. Kralj ostaje na krovu.
     func placeQuickMatchPracticeArmies() {
+        let armiesStartedAt = QuickMatchStartLog.now()
         let seats = realmSeats.seats
-        guard seats.count >= 2 else { return }
+        guard seats.count >= 2 else {
+            if isQuickMatchPractice {
+                QuickMatchStartLog.log("practice armies skipped, seats=\(seats.count)", stepStartedAt: armiesStartedAt)
+            }
+            return
+        }
         let midRow = Double(gameMap.rows) / 2
         let midCol = Double(gameMap.cols) / 2
         let army = QuickMatch.practiceArmy
@@ -621,15 +709,21 @@ extension GameState {
                     soldierType: type
                 ))
             }
-            // Kralj stoji uz postroj, iza vojnika prema dvorcu, da se vidi i može napasti.
-            realmSeats.placeKing(
-                factionId: seat.id,
-                row: min(max(0, originRow - towardRow * 2), maxRow),
-                col: min(max(0, originCol), maxCol),
-                wander: false
-            )
         }
         refreshPeopleCount()
+        var perSide: [String] = []
+        for seat in seats {
+            let soldiers = people.people.filter {
+                $0.factionId == seat.id && $0.role == .soldier && $0.healthPercent > 0
+            }.count
+            perSide.append("\(seat.displayName)=\(soldiers)")
+        }
+        let kings = seats.filter(\.kingAlive).count
+        QuickMatchStartLog.log(
+            "practice armies placed, soldiers \(perSide.joined(separator: ", ")), total people=\(people.people.count), kings=\(kings)",
+            stepStartedAt: armiesStartedAt
+        )
+        QuickMatchStartLog.log("whole start finished, isLevelReady=\(isLevelReady), seats=\(seats.count)")
     }
 
     func clearRealmSeats() {
@@ -667,6 +761,12 @@ extension GameState {
     func togglePlayerKingRandomWalk() {
         guard !isGamePaused, !isMapEditorMode, isLevelReady, !isSandboxAIPlaying,
               let seat = realmSeats.seats.first(where: { $0.isPlayerFaction && $0.kingAlive }) else { return }
+        toggleKingRandomWalk(factionId: seat.id)
+    }
+
+    func toggleKingRandomWalk(factionId: String) {
+        guard !isGamePaused, !isMapEditorMode, isLevelReady,
+              let seat = realmSeats.seats.first(where: { $0.id == factionId && $0.kingAlive }) else { return }
         realmSeats.setWandersRandomly(
             factionId: seat.id,
             !seat.wandersRandomly,

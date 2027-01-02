@@ -15,6 +15,11 @@ final class MatchHistoryStore: ObservableObject {
     /// true dok traje snimanje partije (draft na disku).
     @Published private(set) var isRecording = false
 
+    /// Put koji igrač vidi: mapa snimki za Povijest i trening.
+    static let playerFacingSaveFolderPath = "~/Library/Application Support/Feudalism/match-history"
+    static let recordFileNamePattern = "<id>.json"
+    static let indexFileName = "index.json"
+
     private var draft: MatchHistoryRecord?
     private var events: [MatchTimelineEvent] = []
     private let frameInterval = 5
@@ -32,7 +37,14 @@ final class MatchHistoryStore: ObservableObject {
     }()
 
     private init() {
-        summaries = loadIndex()
+        summaries = loadIndexMergingDisk()
+    }
+
+    /// Ponovno učitaj popis s diska (Trening, ako je popis zastario).
+    func reloadFromDisk() {
+        summaries = loadIndexMergingDisk()
+        writeIndex()
+        objectWillChange.send()
     }
 
     func record(id: String) -> MatchHistoryRecord? {
@@ -111,13 +123,65 @@ final class MatchHistoryStore: ObservableObject {
         isRecording = true
     }
 
-    /// Gumb Snimi partiju: odmah zapiše četiri mape, partija se nastavlja.
+    /// Gumb Snimi partiju: uključi snimanje podataka (okviri i odluke) i nastavi partiju.
     func captureNow(from state: GameState) -> String {
+        let alreadyRecording = draft != nil
         if draft == nil { beginRecording(from: state, forced: true) }
         guard draft != nil else { return "Snimanje još nije spremno." }
+        if alreadyRecording {
+            appendFrame(from: state, force: true)
+            persistDraft()
+            return "Snimanje traje. Okviri i odluke se spremaju za trening."
+        }
+        return "Snimanje je uključeno. Partija se snima za trening AI lordova."
+    }
+
+    /// Igrač poslao vojsku, naredio napad iz daljine ili stavio mač/štit.
+    func noteArmy(
+        from state: GameState,
+        action: String,
+        row: Int,
+        col: Int,
+        actionId: String = "action:send_army"
+    ) {
+        if draft == nil { beginRecording(from: state) }
+        LivePartyLog.shared.noteArmy(from: state, action: action, row: row, col: col, actionId: actionId)
+        guard draft != nil else { return }
+        let who = recordedActor(from: state)
+        let people = peopleNow(in: state, actor: who)
+        let recorded = "\(action) · populacija \(people.population) · sreća \(people.happiness)%"
+        let second = max(0, state.currentTurn - 1)
+        guard recordDecision(
+            actor: who,
+            second: second,
+            action: recorded,
+            row: row,
+            col: col,
+            population: people.population,
+            happiness: people.happiness,
+            actionId: actionId
+        ) else {
+            appendFrame(from: state, force: true)
+            persistDraft()
+            return
+        }
+        events.append(MatchTimelineEvent(
+            id: UUID().uuidString,
+            second: second,
+            turn: state.currentTurn,
+            action: "\(who): \(recorded)",
+            row: row,
+            col: col,
+            gold: state.resources.gold,
+            wood: state.resources.wood,
+            stone: state.resources.stone,
+            iron: state.resources.iron,
+            food: state.food,
+            population: people.population,
+            happiness: people.happiness
+        ))
         appendFrame(from: state, force: true)
         persistDraft()
-        return "Partija je snimljena. Četiri mape su spremljene."
     }
 
     /// Građevina je pala na mapu: sekunda, koordinata, populacija i sreća u tom trenu.
@@ -282,6 +346,23 @@ final class MatchHistoryStore: ObservableObject {
         guard let data = try? Data(contentsOf: indexURL()),
               let list = try? decoder.decode([MatchHistorySummary].self, from: data) else {
             return []
+        }
+        return list.sorted { $0.startedAt > $1.startedAt }
+    }
+
+    /// Index plus datoteke `<id>.json` koje nisu u popisu, da trening vidi snimke na disku.
+    private func loadIndexMergingDisk() -> [MatchHistorySummary] {
+        var list = loadIndex()
+        var known = Set(list.map(\.id))
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: folder(),
+            includingPropertiesForKeys: nil
+        )) ?? []
+        for url in files where url.pathExtension == "json" && url.lastPathComponent != Self.indexFileName {
+            let id = url.deletingPathExtension().lastPathComponent
+            guard !id.isEmpty, known.insert(id).inserted else { continue }
+            guard let record = loadRecord(id: id) else { continue }
+            list.append(record.summary)
         }
         return list.sorted { $0.startedAt > $1.startedAt }
     }

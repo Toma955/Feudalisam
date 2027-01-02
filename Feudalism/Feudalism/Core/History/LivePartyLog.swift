@@ -77,7 +77,13 @@ final class LivePartyLog: ObservableObject {
         )
     }
 
-    func noteArmy(from state: GameState, action: String, row: Int, col: Int) {
+    func noteArmy(
+        from state: GameState,
+        action: String,
+        row: Int,
+        col: Int,
+        actionId: String = "action:send_army"
+    ) {
         let actor = state.playerSeat?.displayName ?? "Igrač"
         note(
             actor: actor,
@@ -85,7 +91,7 @@ final class LivePartyLog: ObservableObject {
             action: action,
             row: row,
             col: col,
-            actionId: "action:send_army"
+            actionId: actionId
         )
     }
 

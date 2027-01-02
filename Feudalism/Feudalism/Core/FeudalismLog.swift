@@ -45,10 +45,36 @@ enum FeudalismLog {
     }
 
     private static var didPrintLogPath = false
+    private static let recentLock = NSLock()
+    private static var recent: [String] = []
+    private static let recentLimit = 400
+
+    /// Zadnje poruke, isti tekst kao u datoteci. Testovi mogu provjeriti korake Brze partije.
+    static var recentMessages: [String] {
+        recentLock.lock()
+        defer { recentLock.unlock() }
+        return recent
+    }
+
+    static func clearRecentMessages() {
+        recentLock.lock()
+        recent.removeAll(keepingCapacity: true)
+        recentLock.unlock()
+    }
+
+    private static func remember(_ line: String) {
+        recentLock.lock()
+        recent.append(line)
+        if recent.count > recentLimit {
+            recent.removeFirst(recent.count - recentLimit)
+        }
+        recentLock.unlock()
+    }
 
     /// Ispiši poruku na sve načine da se sigurno vidi u Xcode konzoli. Prvi put ispiše putanju log datoteke u konzolu.
     static func log(_ message: String) {
         let line = "\(prefix)\(message)"
+        remember(line)
 
         // 1) os_log – Xcode Debug Area (View → Debug Area → Activate Console)
         os_log("%{public}@", log: osLog, type: .default, line)

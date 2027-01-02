@@ -35,6 +35,13 @@ struct ClimbAccessPoint: Equatable, Hashable {
 enum CastleWalk {
     static var hugeWallWalkHeight: CGFloat { WallParent.wallHeightInUnits(for: HugeWall.objectId) }
 
+    /// Visina krova dvorca iznad tla (8 m). Kocka nije Placement, pa je ovo poseban slučaj.
+    static var castleRoofWalkHeight: CGFloat { MapScale.meters(ObjectDimensions.castle.heightCells) }
+
+    static func isCastleRoof(state: GameState, row: Int, col: Int) -> Bool {
+        state.realmSeats.surfaceCastleContains(row: row, col: col)
+    }
+
     static func isCastleWalkCell(objectId: String) -> Bool {
         WallParent.isWall(objectId: objectId)
             || WallClimbRules.isClimbAid(objectId)
@@ -110,7 +117,8 @@ enum CastleWalk {
         fromRow: Int,
         fromCol: Int,
         toRow: Int,
-        toCol: Int
+        toCol: Int,
+        mounted: Bool = false
     ) -> Bool {
         canStep(
             logic: state.mapLogic,
@@ -121,7 +129,9 @@ enum CastleWalk {
             fromRow: fromRow,
             fromCol: fromCol,
             toRow: toRow,
-            toCol: toCol
+            toCol: toCol,
+            mounted: mounted,
+            seats: state.realmSeats.seats
         )
     }
 
@@ -134,9 +144,17 @@ enum CastleWalk {
         fromRow: Int,
         fromCol: Int,
         toRow: Int,
-        toCol: Int
+        toCol: Int,
+        mounted: Bool = false,
+        seats: [RealmSeat] = []
     ) -> Bool {
-        guard layer == .surface, role == .soldier else { return true }
+        guard layer == .surface else { return true }
+        let fromRoof = seats.contains { $0.castleContains(row: fromRow, col: fromCol) }
+        let toRoof = seats.contains { $0.castleContains(row: toRow, col: toCol) }
+        if mounted, toRoof { return false }
+        // Gola kocka: pješak, radnik, seljak i kralj stanu s tla na rub i krov bez stepenica.
+        if fromRoof != toRoof { return !mounted }
+        guard role == .soldier else { return true }
         let fromElev = isElevatedAt(logic: logic, row: fromRow, col: fromCol)
         let toElev = isElevatedAt(logic: logic, row: toRow, col: toCol)
         if fromElev == toElev { return true }
@@ -251,6 +269,9 @@ enum CastleWalk {
     }
 
     static func walkElevation(state: GameState, row: Int, col: Int) -> CGFloat {
+        if isCastleRoof(state: state, row: row, col: col) {
+            return castleRoofWalkHeight
+        }
         guard let placement = state.mapLogic.surface.placement(row: row, col: col) else {
             return 0
         }

@@ -564,12 +564,45 @@ extension AILordRulebook {
             action("action:wake", "Probudi građevinu", kind: "workplace", needsCell: true),
             action("action:demolish", "Sruši građevinu", kind: "workplace", needsCell: true),
             action("action:deposit_gold", "Uplati zlato u riznicu", kind: "economy", campaign: "economic"),
-            action("action:declare_war", "Objavi rat", kind: "diplomacy", campaign: "economic"),
-            action("action:make_peace", "Sklopi mir", kind: "diplomacy", campaign: "economic"),
-            action("action:make_alliance", "Sklopi savez", kind: "diplomacy", campaign: "economic"),
-            action("action:mark_army", "Označi vojsku", kind: "army", campaign: "military", needsRect: true),
-            action("action:send_army", "Pošalji vojsku", kind: "army", campaign: "military", needsCell: true)
+            action("action:declare_war", "Objavi rat", kind: "diplomacy", campaign: "economic", needsCell: true),
+            action("action:make_peace", "Sklopi mir", kind: "diplomacy", campaign: "economic", needsCell: true),
+            action("action:make_alliance", "Sklopi savez", kind: "diplomacy", campaign: "economic", needsCell: true),
+            action("action:mark_army", "Označi vojsku", kind: "army", needsRect: true),
+            action("action:send_army", "Pošalji vojsku", kind: "army", needsCell: true),
+            action("action:stance:sword", "Postavi mač", kind: "army"),
+            action("action:stance:shield", "Postavi štit", kind: "army"),
+            action("action:ranged_attack", "Naredi napad iz daljine", kind: "army", needsCell: true),
+            action("action:clear_mark", "Poništi oznaku", kind: "army"),
+            action("action:select_group:king", "Označi samo kralja", kind: "army"),
+            action("action:king_wander_on", "Uključi nasumični hod kralja", kind: "army"),
+            action("action:king_wander_off", "Isključi nasumični hod kralja", kind: "army"),
+            action("action:buy_hive", "Kupi košnicu", kind: "building", needsCell: true),
+            action("action:candles_on", "Uključi svijeće", kind: "building", needsCell: true),
+            action("action:candles_off", "Isključi svijeće", kind: "building", needsCell: true),
+            action("action:hire_keeper", "Zaposli skladištara", kind: "building", needsCell: true),
+            action("action:fire_keeper", "Otpusti skladištara", kind: "building", needsCell: true)
         ]
+        for type in SoldierType.allCases {
+            list.append(action("action:select_group:\(type.id)", "Označi samo: \(type.displayName)", kind: "army"))
+        }
+        for type in SpecialistType.allCases {
+            list.append(action("action:select_group:specialist:\(type.id)", "Označi samo: \(type.displayName)", kind: "army"))
+        }
+        for crop in FieldCropChoice.allCases {
+            list.append(action("action:crop:\(crop.rawValue)", "Usjev: \(crop.displayName)", kind: "building", target: crop.rawValue, needsCell: true))
+        }
+        for grain in MillGrain.allCases {
+            list.append(action("action:mill:\(grain.rawValue)", "Mlin: \(grain.displayName)", kind: "building", target: grain.rawValue, needsCell: true))
+        }
+        for mode in TowerPassageMode.allCases {
+            list.append(action("action:tower_passage:\(mode.rawValue)", "Kula: \(mode.displayName)", kind: "building", target: mode.rawValue, needsCell: true))
+        }
+        for weapon in TowerWeapon.allCases {
+            list.append(action("action:tower_weapon:\(weapon.rawValue)", "Kula: \(weapon.displayName)", kind: "building", target: weapon.rawValue, needsCell: true))
+        }
+        for good in Good.allCases where good != .gold {
+            list.append(action("action:warehouse_slot:\(good.rawValue)", "Tlocrt: \(good.displayName)", kind: "building", target: good.rawValue, needsCell: true))
+        }
         for building in buildings where building.objectId != Castle.objectId {
             list.append(action(
                 "action:build:\(building.objectId)",

@@ -69,6 +69,14 @@ struct MoveOrderMarker: Equatable {
     var layer: MapLayer
 }
 
+/// Buduće stajalište jedne poslane jedinice.
+struct MoveDestinationSlot: Equatable {
+    var personId: String
+    var row: Double
+    var col: Double
+    var layer: MapLayer
+}
+
 /// Ulazni uređaj za upravljanje – u General postavkama; kasnije posebne funkcije za trackpad i miš.
 
 enum InputDevice: String, CaseIterable {
@@ -246,7 +254,7 @@ enum GameMode {
 final class GameState: ObservableObject {
     /// true = glavni izbornik (Nova igra / Postavke / Izlaz), false = igra (karta).
     @Published var isShowingMainMenu: Bool = true
-    /// Uključeno gumbom Snimi prije solo graditelja, kampanje ili međusobne partije.
+    /// Uključeno gumbom Snimi prije solo, Brze igre, Sukoba, kampanje ili međusobne partije.
     @Published var recordThisMatch: Bool = false
     /// true = Map Editor (uređivanje mape), ne igra.
     @Published var isMapEditorMode: Bool = false
@@ -297,6 +305,9 @@ final class GameState: ObservableObject {
     let realmSeats = RealmSeatRuntime()
     /// Osobe (seljaci, radnici, vojnici) svih frakcija.
     let people = PeopleRuntime()
+    /// Kadar za SceneKit. Renderer čita samo ovu kopiju, ne živi niz ljudi.
+    let matchRenderLock = NSLock()
+    var matchRenderFrame = MatchRenderFrame()
     /// Do kojih ćelija se može doći pješice od vatre igrača.
     let reachability = ReachabilityCache()
     /// Oznake iznad građevina (nema radnika, nema puta, spava) za 3D prikaz.
@@ -353,12 +364,29 @@ final class GameState: ObservableObject {
     @Published var peopleCount: Int = 0
     /// Učvršćeni kvadrat oznake. Nil dok Olovka ne potvrdi drugi klik.
     @Published var groundMark: GroundMark?
-    /// Osobe unutar oznake. Prazno čim oznaka izgubi fokus.
+    /// Osobe unutar oznake. Ostaju označene dok X ili desni klik bez vučenja ne skine oznaku.
     @Published var markedPeople: [MarkedPerson] = [] {
-        didSet { hideArcherRangeCirclesIfNeeded() }
+        didSet {
+            hideArcherRangeCirclesIfNeeded()
+            markedPeopleEpoch &+= 1
+            publishMatchRenderFrame()
+        }
+    }
+    /// Raste kad se oznaka promijeni. Zakašnjelo brisanje nacrta smije dirati samo istu generaciju.
+    private(set) var markedPeopleEpoch: Int = 0
+
+    /// Pregled ili potvrda okvira. Ista lista se ne objavljuje ponovno, ali epoch raste da zakašnjelo brisanje nacrta ne skine oznaku.
+    func applyUnitBoxMark(_ next: [MarkedPerson]) {
+        if markedPeople == next {
+            markedPeopleEpoch &+= 1
+            return
+        }
+        markedPeople = next
     }
     /// Točka na karti – cilj poteza označenih (kralj / vojska / specijalisti).
     @Published var moveOrderMarker: MoveOrderMarker?
+    /// Stajališta zadnje igračeve naredbe. Nestaju kad jedinica stigne ili naredba padne.
+    var lastMoveDestinationSlots: [MoveDestinationSlot] = []
     /// Neprijatelj ispod pokazivača dok su strijelci označeni. Crveni znak napada na mapi.
     @Published var attackHoverTargetId: String?
     /// Kad smije sljedeći put razmisliti svaki AI lord (potez 1 = 1 s).
@@ -375,16 +403,61 @@ final class GameState: ObservableObject {
     var activeMap: GameMap { isUndergroundView ? undergroundMap : gameMap }
 
     private var mapLogicCache: (key: String, logic: MapLogic)?
+    /// Renderer čita `mapLogic` s druge niti dok glavna nit hoda vojsku.
+    private let mapLogicLock = NSRecursiveLock()
+    /// Stabilna verzija za puteve. Ne veže se uz identitet `MapLogic` objekta.
+    private var peoplePathEpoch = 0
+    private var peoplePathSignature = ""
 
     /// Logička mapa: nadzemna + podzemna kao goli podaci. Simulator i AI lordovi koriste samo nju.
     var mapLogic: MapLogic {
-        ensureUndergroundMap()
-        let terrainKey = "\(ObjectIdentifier(gameMap).hashValue)_\(editorCellsVersion)"
-        let key = "\(terrainKey)_\(ObjectIdentifier(undergroundMap).hashValue)_\(placementsVersion)_\(gameMap.placements.count)_\(undergroundMap.placements.count)"
+        mapLogicLock.lock()
+        defer { mapLogicLock.unlock() }
+        ensureUndergroundMapUnlocked()
+        let terrainKey = mapLogicTerrainKeyUnlocked()
+        let key = mapLogicCacheKeyUnlocked(terrainKey: terrainKey)
         if let cache = mapLogicCache, cache.key == key { return cache.logic }
         let logic = MapLogic(surface: gameMap, underground: undergroundMap, terrainKey: terrainKey, previous: mapLogicCache?.logic)
         mapLogicCache = (key, logic)
         return logic
+    }
+
+    /// Ključ sadržaja mape i svijeća. Isti ključ znači da se putevi ne slažu ponovno.
+    private func peoplePathSignatureNow() -> String {
+        mapLogicLock.lock()
+        defer { mapLogicLock.unlock() }
+        ensureUndergroundMapUnlocked()
+        var candleKey = 0
+        for seat in realmSeats.seats {
+            candleKey = candleKey &* 31 &+ (CandleRules.hasCandles(self, seat.id) ? 1 : 0)
+        }
+        return "\(mapLogicCacheKeyUnlocked(terrainKey: mapLogicTerrainKeyUnlocked()))_\(candleKey)"
+    }
+
+    /// Postavi verziju puta samo kad se mapa ili svijeće stvarno promijene.
+    func syncPeoplePathVersion() {
+        let signature = peoplePathSignatureNow()
+        if signature != peoplePathSignature {
+            peoplePathSignature = signature
+            peoplePathEpoch += 1
+        }
+        if people.mapVersion != peoplePathEpoch {
+            people.mapVersion = peoplePathEpoch
+        }
+    }
+
+    /// Prolaz ili slična izmjena koja ne mijenja ključ mape, a put ipak mora ponovno.
+    func bumpPeoplePathVersion() {
+        peoplePathEpoch += 1
+        people.mapVersion = peoplePathEpoch
+    }
+
+    private func mapLogicTerrainKeyUnlocked() -> String {
+        "\(ObjectIdentifier(gameMap))_\(editorCellsVersion)"
+    }
+
+    private func mapLogicCacheKeyUnlocked(terrainKey: String) -> String {
+        "\(terrainKey)_\(ObjectIdentifier(undergroundMap))_\(placementsVersion)_\(gameMap.placements.count)_\(undergroundMap.placements.count)"
     }
 
     /// Građevine podzemne mape za spremanje (nil kad ih nema).
@@ -400,6 +473,12 @@ final class GameState: ObservableObject {
     }
 
     private func ensureUndergroundMap() {
+        mapLogicLock.lock()
+        defer { mapLogicLock.unlock() }
+        ensureUndergroundMapUnlocked()
+    }
+
+    private func ensureUndergroundMapUnlocked() {
         guard undergroundMap.rows != gameMap.rows || undergroundMap.cols != gameMap.cols else { return }
         undergroundMap = GameMap.makeFilledUnderground(rows: gameMap.rows, cols: gameMap.cols)
     }
@@ -640,18 +719,27 @@ final class GameState: ObservableObject {
 
     /// Postavke kamere na mapi. SceneKit pan/zoom koristi `setMapCameraSettingsSilent` (bez SwiftUI publish svaki frame).
     private var _mapCameraSettings = MapCameraSettings()
+    private let mapCameraLock = NSLock()
     private var mapCameraUIPublishWorkItem: DispatchWorkItem?
     var mapCameraSettings: MapCameraSettings {
-        get { _mapCameraSettings }
+        get {
+            mapCameraLock.lock()
+            defer { mapCameraLock.unlock() }
+            return _mapCameraSettings
+        }
         set {
+            mapCameraLock.lock()
             _mapCameraSettings = newValue
+            mapCameraLock.unlock()
             objectWillChange.send()
         }
     }
 
     /// Pan/zoom/tilt iz SceneKita — bez objectWillChange (inače NSHostingView reentrancy).
     func setMapCameraSettingsSilent(_ newValue: MapCameraSettings) {
+        mapCameraLock.lock()
         _mapCameraSettings = newValue
+        mapCameraLock.unlock()
         mapCameraUIPublishWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.objectWillChange.send()
@@ -1306,6 +1394,7 @@ final class GameState: ObservableObject {
         realmSeats.pauseWalking()
         people.stopTimer()
         oxen.stopTimer()
+        publishMatchRenderFrame()
         AudioManager.shared.stopMapMusic()
         AudioManager.shared.stopFireLoop()
     }
@@ -1329,7 +1418,9 @@ final class GameState: ObservableObject {
         tickProduction()
         tickCombat()
         if !showsGraphics || !people.isTimerRunning {
-            advancePendingBowHits(dt: 1.0 / max(0.25, matchTicksPerSecond))
+            let dt = 1.0 / max(0.25, matchTicksPerSecond)
+            advancePendingBowHits(dt: dt)
+            advanceCrossbowReload(dt: dt)
         }
         currentTurn += 1
         tickMatchLog()
@@ -1532,6 +1623,7 @@ final class GameState: ObservableObject {
         matchStartUndergroundPlacements = undergroundMap.placements
     }
 
+    /// Pauza: uključi snimanje podataka partije (okviri i odluke), ne samo jedan kadar.
     func captureMatchRecording() -> String {
         recordThisMatch = true
         return MatchHistoryStore.shared.captureNow(from: self)
@@ -1771,12 +1863,13 @@ final class GameState: ObservableObject {
         } else {
             realmSeats.restorePlayerKing(row: save.kingRow, col: save.kingCol, health: save.kingHealth, alive: save.kingAlive)
         }
+        settleCastleRoofOccupants()
         if let underground = save.isUndergroundView, underground != isUndergroundView {
             isUndergroundView = underground
             if !underground { undergroundEntryName = nil }
         }
         bindMatchRuntimes()
-        people.mapVersion += 1
+        bumpPeoplePathVersion()
         reachability.reset()
         refreshPeopleCount()
         refreshBuildingAlerts()
@@ -2217,7 +2310,15 @@ final class GameState: ObservableObject {
         language: AppLanguage? = nil,
         presentation: MatchPresentation = .graphics
     ) {
+        QuickMatchStartLog.beginIfNeeded()
+        let startEnteredAt = QuickMatchStartLog.now()
+        QuickMatchStartLog.log("startQuickConflict entered, presentation=\(presentation.rawValue)")
+        let mapStartedAt = QuickMatchStartLog.now()
         let map = QuickMatch.makeEmptyEarthMap()
+        QuickMatchStartLog.log(
+            "empty map created, size=\(map.rows)×\(map.cols), starts=\(map.lordStarts.count), placements=\(map.placements.count)",
+            stepStartedAt: mapStartedAt
+        )
         let lang = language ?? appLanguage
         let aiName: String
         let aiColor: String
@@ -2244,6 +2345,8 @@ final class GameState: ObservableObject {
             )
         ]
         let pack = StartingResources.soloBasic
+        let conflictStartedAt = QuickMatchStartLog.now()
+        QuickMatchStartLog.log("conflict start entered")
         startConflictWithPreparedMap(
             map: map,
             loadedFromFile: true,
@@ -2256,12 +2359,25 @@ final class GameState: ObservableObject {
             initialHop: pack.hop,
             initialHay: pack.hay
         )
+        QuickMatchStartLog.log(
+            "conflict start finished, realms=\(self.realms.count), isLevelReady=\(isLevelReady), showsGraphics=\(showsGraphics)",
+            stepStartedAt: conflictStartedAt
+        )
         isQuickMatchPractice = true
         if presentation != .graphics {
             matchPresentation = presentation
             isLevelReady = true
             isShowingMainMenu = false
+            let readyAt = QuickMatchStartLog.now()
+            QuickMatchStartLog.log("level ready (presentation=\(presentation.rawValue))", stepStartedAt: readyAt)
             spawnRealmSeatsIfNeeded(animated: false)
+            QuickMatchStartLog.log("whole start finished (simulator path)", stepStartedAt: startEnteredAt)
+        } else {
+            QuickMatchStartLog.beginSceneWait()
+            QuickMatchStartLog.log(
+                "graphics scene not ready yet, waiting for isLevelReady, seats=\(realmSeats.seats.count)",
+                stepStartedAt: startEnteredAt
+            )
         }
     }
 
@@ -2721,7 +2837,7 @@ extension GameState {
         if playSound && playPlacementSound {
             AudioManager.shared.playSound(named: "place", volume: effectiveSoundsVolume)
         }
-        people.mapVersion += 1
+        bumpPeoplePathVersion()
         placementDebugLog("SUCCESS ladder on wall id=\(wall.id) row=\(wall.row) col=\(wall.col)")
         return true
     }
@@ -2775,7 +2891,7 @@ extension GameState {
         if !isMapEditorMode {
             pay(Price(stone: placed))
         }
-        people.mapVersion += 1
+        bumpPeoplePathVersion()
         if playSound && playPlacementSound {
             AudioManager.shared.playSound(named: "place", volume: effectiveSoundsVolume)
         }

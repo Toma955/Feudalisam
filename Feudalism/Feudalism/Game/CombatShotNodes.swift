@@ -19,7 +19,8 @@ func launchBowShots(
     shots: [CombatShot],
     rows: Int,
     cols: Int,
-    gameMap: GameMap
+    gameMap: GameMap,
+    walkElevation: ((Int, Int) -> CGFloat)? = nil
 ) {
     for shot in shots where shot.projectile != .none {
         guard let missile = clonedCombatShot(shot.projectile) else { continue }
@@ -29,7 +30,7 @@ func launchBowShots(
             rows: rows,
             cols: cols,
             gameMap: gameMap,
-            lift: 1.55
+            lift: 1.55 + (walkElevation?(Int(shot.fromRow.rounded()), Int(shot.fromCol.rounded())) ?? 0)
         )
         let end = shotWorldPosition(
             row: shot.toRow,
@@ -37,7 +38,7 @@ func launchBowShots(
             rows: rows,
             cols: cols,
             gameMap: gameMap,
-            lift: 1.25
+            lift: 1.25 + (walkElevation?(Int(shot.toRow.rounded()), Int(shot.toCol.rounded())) ?? 0)
         )
         missile.position = start
         if hypot(shot.toRow - shot.fromRow, shot.toCol - shot.fromCol) > 0.001 {
@@ -284,7 +285,8 @@ func refreshRangeCircles(
     rows: Int,
     cols: Int,
     gameMap: GameMap,
-    viewUnderground: Bool
+    viewUnderground: Bool,
+    standElevation: ((Int, Int) -> CGFloat)? = nil
 ) {
     guard let root else { return }
     if viewUnderground || circles.isEmpty {
@@ -307,10 +309,12 @@ func refreshRangeCircles(
     for circle in shown {
         let name = "range-\(circle.personId)"
         let wantedRadius = CGFloat(max(0.4, circle.range)) * MapScale.worldUnitsPerMapCell
-        let ground = gameMap.vertexHeightAt(
+        let terrain = gameMap.vertexHeightAt(
             vertexRow: Int(circle.row.rounded()),
             vertexCol: Int(circle.col.rounded())
         )
+        let stand = standElevation?(Int(circle.row.rounded()), Int(circle.col.rounded())) ?? 0
+        let ground = terrain + stand
         let x = CGFloat(circle.col) * cell - halfW + cell / 2
         let z = CGFloat(circle.row) * cell - halfH + cell / 2
         let node: SCNNode
@@ -340,15 +344,20 @@ func refreshRangeCircles(
             outline.renderingOrder = 935
             node.addChildNode(outline)
         }
-        let heights = rangeOutlineHeights(
-            radius: wantedRadius,
-            centerX: x,
-            centerZ: z,
-            centerGround: ground,
-            rows: rows,
-            cols: cols,
-            gameMap: gameMap
-        )
+        let heights: [CGFloat]?
+        if stand > 0.1 {
+            heights = nil
+        } else {
+            heights = rangeOutlineHeights(
+                radius: wantedRadius,
+                centerX: x,
+                centerZ: z,
+                centerGround: terrain,
+                rows: rows,
+                cols: cols,
+                gameMap: gameMap
+            )
+        }
         outline.geometry = makeRangeOutlineGeometry(radius: wantedRadius, heights: heights)
         outline.position = SCNVector3(0, 0.04, 0)
         node.position = SCNVector3(x, ground, z)

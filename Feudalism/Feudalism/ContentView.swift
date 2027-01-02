@@ -263,115 +263,47 @@ private struct MarkedPeopleBar: View {
     @EnvironmentObject private var gameState: GameState
     let people: [MarkedPerson]
 
-    private var showsKingRand: Bool {
-        people.contains { person in
-            guard let fid = person.kingFactionId else { return false }
-            return gameState.playerSeat?.id == fid
-        }
-    }
-
-    private var randOn: Bool { gameState.playerKingWandersRandomly }
-
     private var groups: [MarkedSelectionGroup] { gameState.markedSelectionGroups() }
 
     var body: some View {
-        HStack(spacing: 16) {
-            ScrollView(.horizontal, showsIndicators: true) {
-                HStack(spacing: 16) {
-                    ForEach(groups) { group in
-                        Button {
-                            gameState.selectOnlyMarkedGroup(group)
-                        } label: {
-                            VStack(spacing: 4) {
-                                groupIcon(group)
-                                    .frame(width: 40, height: 40)
-                                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                    Text(group.name)
-                                        .font(.system(size: 11, weight: .medium))
+        ScrollView(.horizontal, showsIndicators: true) {
+            HStack(spacing: 16) {
+                ForEach(groups) { group in
+                    Button {
+                        gameState.selectOnlyMarkedGroup(group)
+                    } label: {
+                        VStack(spacing: 4) {
+                            groupIcon(group)
+                                .frame(width: 40, height: 40)
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text(group.name)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.95))
+                                    .multilineTextAlignment(.center)
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: true, vertical: true)
+                                if group.count > 1 {
+                                    Text("+\(group.count)")
+                                        .font(.system(size: 11, weight: .semibold))
                                         .foregroundStyle(.white.opacity(0.95))
-                                        .multilineTextAlignment(.center)
-                                        .lineLimit(2)
-                                        .fixedSize(horizontal: true, vertical: true)
-                                    if group.count > 1 {
-                                        Text("+\(group.count)")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(.white.opacity(0.95))
-                                    }
-                                }
-                                if let health = healthPercent(of: group) {
-                                    soldierHealthBar(health)
-                                    Text("\(Int(health.rounded()))%")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(.white.opacity(0.85))
                                 }
                             }
-                            .padding(.horizontal, 4)
+                            if let health = healthPercent(of: group) {
+                                soldierHealthBar(health)
+                                Text("\(Int(health.rounded()))%")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.85))
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .help(group.count > 1
-                              ? "Označi samo \(group.name.lowercased()) iz ove grupe"
-                              : group.name)
+                        .padding(.horizontal, 4)
                     }
+                    .buttonStyle(.plain)
+                    .help(group.count > 1
+                          ? "Označi samo \(group.name.lowercased()) iz ove grupe"
+                          : group.name)
                 }
-                .padding(.vertical, 4)
             }
-            if gameState.selectionShowsBowRangeButton() {
-                Button {
-                    gameState.toggleArcherRangeCircles()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "circle.dashed")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text("Domet")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundStyle(gameState.showsArcherRangeCircles ? Color.black.opacity(0.85) : Color.white.opacity(0.9))
-                    .padding(.horizontal, 12)
-                    .frame(height: 32)
-                    .background(
-                        gameState.showsArcherRangeCircles ? Color.white.opacity(0.92) : Color.white.opacity(0.14),
-                        in: RoundedRectangle(cornerRadius: 8)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help(gameState.showsArcherRangeCircles
-                      ? "Sakrij domet označenih strijelaca"
-                      : "Pokaži domet označenih strijelaca")
-            }
-            if showsKingRand {
-                Button {
-                    gameState.togglePlayerKingRandomWalk()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "dice.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text("Rand")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundStyle(randOn ? Color.black.opacity(0.85) : Color.white.opacity(0.9))
-                    .padding(.horizontal, 12)
-                    .frame(height: 32)
-                    .background(
-                        randOn ? Color.white.opacity(0.92) : Color.white.opacity(0.14),
-                        in: RoundedRectangle(cornerRadius: 8)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help(randOn ? "Nasumični hod uključen — klikni da stane" : "Nasumični hod isključen — klikni da šeta")
-            }
-            Spacer(minLength: 0)
-            Button {
-                gameState.clearMarkedPeople()
-                gameState.moveOrderMarker = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .frame(width: 28, height: 28)
-                    .background(Color.white.opacity(0.14), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Poništi oznaku")
+            .padding(.vertical, 4)
         }
         .padding(.horizontal, 16)
     }
@@ -425,6 +357,98 @@ private struct MarkedPeopleBar: View {
             green: Double((num >> 8) & 0xFF) / 255,
             blue: Double(num & 0xFF) / 255
         )
+    }
+}
+
+/// Symbol actions for the current mark: range, sword, shield, king random walk, clear.
+private struct MarkedPeopleActionSymbols: View {
+    @EnvironmentObject private var gameState: GameState
+    let people: [MarkedPerson]
+    var compact: Bool = false
+    var iconScale: CGFloat = 1
+
+    private var iconSize: CGFloat { (compact ? 34 : 46) * iconScale }
+
+    private var showsKingRand: Bool {
+        people.contains { person in
+            guard let fid = person.kingFactionId else { return false }
+            return gameState.playerSeat?.id == fid
+        }
+    }
+
+    private var randOn: Bool { gameState.playerKingWandersRandomly }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if gameState.selectionShowsBowRangeButton() {
+                actionSymbol(
+                    systemImage: "circle.dashed",
+                    selected: gameState.showsArcherRangeCircles,
+                    help: gameState.showsArcherRangeCircles
+                        ? "Sakrij domet označenih daljinskih vojnika"
+                        : "Pokaži domet označenih daljinskih vojnika"
+                ) {
+                    gameState.toggleArcherRangeCircles()
+                }
+            }
+            if gameState.selectionShowsCombatStanceButton() {
+                let stance = gameState.markedCombatStance()
+                actionSymbol(
+                    systemImage: "bolt.fill",
+                    selected: stance == .sword,
+                    help: "Mač: skupina sama ulazi u borbu"
+                ) {
+                    gameState.setMarkedCombatStance(.sword)
+                }
+                actionSymbol(
+                    systemImage: "shield.fill",
+                    selected: stance == .shield,
+                    help: "Štit: stoji i uzvraća samo napadaču u dometu"
+                ) {
+                    gameState.setMarkedCombatStance(.shield)
+                }
+            }
+            if showsKingRand {
+                actionSymbol(
+                    systemImage: "dice.fill",
+                    selected: randOn,
+                    help: randOn ? "Nasumični hod uključen — klikni da stane" : "Nasumični hod isključen — klikni da šeta"
+                ) {
+                    gameState.togglePlayerKingRandomWalk()
+                }
+            }
+            actionSymbol(
+                systemImage: "xmark",
+                selected: false,
+                help: "Poništi oznaku"
+            ) {
+                gameState.dismissArmySelection()
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func actionSymbol(
+        systemImage: String,
+        selected: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let symbolSize = max(16, iconSize * 0.42)
+        return Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: symbolSize, weight: .semibold))
+                .foregroundStyle(selected ? Color.black.opacity(0.85) : Color.white.opacity(0.9))
+                .frame(width: iconSize, height: iconSize)
+                .background(
+                    selected ? Color.white.opacity(0.92) : Color.white.opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: 10)
+                )
+                .frame(maxWidth: .infinity, minHeight: iconSize)
+                .padding(.vertical, 2)
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }
 
@@ -766,20 +790,21 @@ struct ContentView: View {
                                         )
                                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                                         .transition(.opacity)
-                                    } else if bottomBarShowsPeople {
-                                        MarkedPeopleBar(people: gameState.markedPeople)
-                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                            .transition(.opacity)
-                                    } else if let placementId = gameState.inspectedPlacementId, let title = gameState.inspectedBuildingTitle {
+                                    } else if !bottomBarShowsPeople, let placementId = gameState.inspectedPlacementId, let title = gameState.inspectedBuildingTitle {
                                         BuildingStatusView(placementId: placementId, title: title, marketFocused: $marketResourceFocused)
                                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    } else if let title = gameState.inspectedBuildingTitle {
+                                    } else if !bottomBarShowsPeople, let title = gameState.inspectedBuildingTitle {
                                         Text(title)
                                             .font(.custom("Georgia", size: 22))
                                             .foregroundStyle(.white.opacity(0.95))
                                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     } else {
-                                        if let category = expandedBottomCategory {
+                                        if bottomBarShowsPeople, expandedBottomCategory == nil || gameState.isUndergroundView {
+                                            MarkedPeopleBar(people: gameState.markedPeople)
+                                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                                .padding(.top, 8)
+                                                .transition(.opacity)
+                                        } else if let category = expandedBottomCategory {
                                             expandedBottomBarContent(category: category)
                                                 .frame(maxWidth: .infinity)
                                                 .padding(.horizontal, 16)
@@ -788,10 +813,20 @@ struct ContentView: View {
                                                 .transition(.opacity)
                                         }
                                         Spacer(minLength: 0)
-                                        bottomBarStrip
-                                            .padding(.horizontal, expandedBottomCategory != nil ? 36 : 48)
-                                            .padding(.top, expandedBottomCategory != nil ? 10 : 16)
-                                            .padding(.bottom, 16)
+                                        HStack(spacing: 10) {
+                                            if bottomBarShowsPeople {
+                                                MarkedPeopleActionSymbols(
+                                                    people: gameState.markedPeople,
+                                                    compact: bottomBarStripCompact,
+                                                    iconScale: bottomBarIcon
+                                                )
+                                            } else {
+                                                bottomBarStrip
+                                            }
+                                        }
+                                        .padding(.horizontal, bottomBarStripCompact ? 28 : 48)
+                                        .padding(.top, bottomBarStripCompact ? 10 : 16)
+                                        .padding(.bottom, 16)
                                     }
                                 }
                                 .animation(.easeInOut(duration: 0.28), value: expandedBottomCategory)
@@ -931,6 +966,13 @@ struct ContentView: View {
         .onChange(of: gameState.inspectedBuildingTitle) { title in
             if title != nil { expandedBottomCategory = nil }
         }
+        .onChange(of: gameState.markedPeople.isEmpty) { empty in
+            if !empty, !gameState.isUndergroundView {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    expandedBottomCategory = nil
+                }
+            }
+        }
         .onChange(of: gameState.inspectedPlacementId) { _ in
             marketResourceFocused = false
         }
@@ -947,6 +989,9 @@ struct ContentView: View {
         }
         .onChange(of: gameState.isLevelReady) { ready in
             if ready {
+                if gameState.isQuickMatchPractice {
+                    QuickMatchStartLog.log("level ready, spawning seats")
+                }
                 gameStartTime = Date()
                 gameState.focusSoloCameraOnCenter()
                 gameState.spawnRealmSeatsIfNeeded(animated: true)
@@ -1057,14 +1102,14 @@ struct ContentView: View {
 
     /// Širina koja stane sve ikone, pa se bar širi do toga da budu ravnomjerno raspoređene.
     private var bottomBarFitWidth: CGFloat {
-        let icon = (bottomBarCategoryOpen ? 34 : 46) * bottomBarIcon
+        let icon = (bottomBarStripCompact ? 34 : 46) * bottomBarIcon
         let count = CGFloat(BottomBarCategory.allCases.count)
-        let inset: CGFloat = bottomBarCategoryOpen ? 88 : 112
+        let inset: CGFloat = bottomBarStripCompact ? 88 : 112
         return count * icon + inset
     }
 
     private var bottomBarWidth: CGFloat {
-        let desired = (bottomBarCategoryOpen ? 1280 : 1120) * bottomBarArea
+        let desired = (bottomBarStripCompact ? 1280 : 1120) * bottomBarArea
         let limit = max(bottomBarFitWidth, contentAreaWidth - 72)
         return min(max(bottomBarFitWidth, desired), limit)
     }
@@ -1076,7 +1121,7 @@ struct ContentView: View {
         else if bottomBarCategoryOpen { base = 196 }
         else if stockGridOpen { base = marketResourceFocused ? 320 : marketGridFitHeight }
         else if !bottomBarShowsPeople, gameState.inspectedPlacementId != nil { base = 196 }
-        else if bottomBarShowsPeople { base = 122 }
+        else if bottomBarShowsPeople { base = 188 }
         else { base = 104 }
         if stockGridOpen { return max(base, base * bottomBarArea) }
         return base * bottomBarArea
@@ -1105,14 +1150,19 @@ struct ContentView: View {
 
     private var bottomBarCategoryOpen: Bool {
         !bottomBarShowsSoloTraining
-            && !bottomBarShowsPeople
             && gameState.inspectedBuildingTitle == nil
             && expandedBottomCategory != nil
+            && (bottomBarShowsPeople || gameState.inspectedPlacementId == nil)
+    }
+
+    /// Bottom-row tools shrink when a menu is open on top, including the marked-soldier choice.
+    private var bottomBarStripCompact: Bool {
+        expandedBottomCategory != nil || bottomBarShowsPeople
     }
 
     private var bottomBarStrip: some View {
         barIconsRow(
-            compact: expandedBottomCategory != nil,
+            compact: bottomBarStripCompact,
             expandedCategory: expandedBottomCategory
         )
     }
@@ -2229,10 +2279,13 @@ private extension ContentView {
                     .foregroundStyle(pauseOrange)
                     .padding(.bottom, 8)
                 pauseMenuButton("Nastavi", action: resumeFromPause)
-                if gameState.isSoloMode, gameState.recordThisMatch || matchHistory.isRecording {
+                if gameState.recordThisMatch || matchHistory.isRecording {
                     pauseMenuButton("Zaustavi snimku i spremi", action: presentRecordingNamePrompt)
                 }
-                pauseMenuButton("Snimi partiju", action: recordMatchSnapshot)
+                pauseMenuButton(
+                    matchHistory.isRecording ? "Snimanje uključeno" : "Snimi partiju",
+                    action: recordMatchSnapshot
+                )
                 pauseMenuButton("Spremi partiju", action: presentSaveMatchPanel)
                 pauseMenuButton("Učitaj", action: presentLoadMatchPanel)
                 pauseMenuButton("Ponovno pokreni") {

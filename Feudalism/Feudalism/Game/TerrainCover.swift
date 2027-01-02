@@ -21,14 +21,29 @@ enum TerrainCover {
         let microRows = rows * split
         let microCols = cols * split
         let count = microRows * microCols
-        var grass = [Float](repeating: 0, count: count)
-        var riverWater = [Float](repeating: 0, count: count)
-        var seaWater = [Float](repeating: 0, count: count)
 
         func surface(_ row: Int, _ col: Int) -> PovrsinaType {
             guard row >= 0, col >= 0, row < rows, col < cols else { return .tlo }
             return gameMap.cell(row: row, col: col)?.povrsina ?? .tlo
         }
+
+        // Prazna zemlja: nema trave ni vode. Prvo samo ćelije, bez 600×600 polja.
+        var anyCover = false
+        for cell in gameMap.cells.values {
+            let s = cell.povrsina
+            if s == .trava || s == .plodna || s == .voda || s == .mocvara || s == .more {
+                anyCover = true
+                break
+            }
+        }
+        if !anyCover {
+            QuickMatchStartLog.logSceneWait("terrain cover image skipped, empty earth \(rows)×\(cols)")
+            return emptyImage()
+        }
+
+        var grass = [Float](repeating: 0, count: count)
+        var riverWater = [Float](repeating: 0, count: count)
+        var seaWater = [Float](repeating: 0, count: count)
 
         for row in 0..<rows {
             for col in 0..<cols {
@@ -54,6 +69,7 @@ enum TerrainCover {
         }
 
         func blurred(_ field: [Float]) -> [Float] {
+            if !field.contains(where: { $0 > 0 }) { return field }
             var out = field
             for row in 0..<microRows {
                 for col in 0..<microCols {
@@ -69,9 +85,11 @@ enum TerrainCover {
             return out
         }
 
+        let coverBlurStarted = QuickMatchStartLog.now()
         let grassBlend = blurred(grass)
         let riverNear = blurred(riverWater)
         let seaNear = blurred(seaWater)
+        QuickMatchStartLog.logSceneWait("terrain cover blur", stepStartedAt: coverBlurStarted)
 
         guard let ctx = CGContext(
             data: nil, width: microCols, height: microRows, bitsPerComponent: 8, bytesPerRow: microCols * 4,
@@ -97,7 +115,10 @@ enum TerrainCover {
         return NSImage(cgImage: cg, size: NSSize(width: microCols, height: microRows))
     }
 
+    private static var cachedEmptyImage: NSImage?
+
     static func emptyImage() -> NSImage {
+        if let cachedEmptyImage { return cachedEmptyImage }
         let size = 1
         guard let ctx = CGContext(
             data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
@@ -114,7 +135,9 @@ enum TerrainCover {
         guard let cg = ctx.makeImage() else {
             return NSImage(size: NSSize(width: 1, height: 1))
         }
-        return NSImage(cgImage: cg, size: NSSize(width: 1, height: 1))
+        let image = NSImage(cgImage: cg, size: NSSize(width: 1, height: 1))
+        cachedEmptyImage = image
+        return image
     }
 
     /// Pijesak, kamen i željezna ruda. Naslaga kamena/željeza prekriva površinu ispod.
@@ -126,6 +149,22 @@ enum TerrainCover {
         let microRows = rows * split
         let microCols = cols * split
         let count = microRows * microCols
+
+        // Prazna zemlja nema pijeska, kamena ni rude. Prvo samo ćelije, bez 600×600 polja.
+        var anyMineral = false
+        for cell in gameMap.cells.values {
+            let surface = cell.povrsina
+            let resource = cell.resource
+            if resource == .iron || surface == .zeljezo || resource == .stone || surface == .kamen || surface == .pustinja {
+                anyMineral = true
+                break
+            }
+        }
+        if !anyMineral {
+            QuickMatchStartLog.logSceneWait("terrain mineral image skipped, empty earth \(rows)×\(cols)")
+            return emptyImage()
+        }
+
         var sand = [Float](repeating: 0, count: count)
         var stone = [Float](repeating: 0, count: count)
         var iron = [Float](repeating: 0, count: count)
@@ -156,6 +195,7 @@ enum TerrainCover {
         }
 
         func blurred(_ field: [Float]) -> [Float] {
+            if !field.contains(where: { $0 > 0 }) { return field }
             var out = field
             for row in 0..<microRows {
                 for col in 0..<microCols {
@@ -171,9 +211,11 @@ enum TerrainCover {
             return out
         }
 
+        let mineralBlurStarted = QuickMatchStartLog.now()
         let sandBlend = blurred(sand)
         let stoneBlend = blurred(stone)
         let ironBlend = blurred(iron)
+        QuickMatchStartLog.logSceneWait("terrain mineral blur", stepStartedAt: mineralBlurStarted)
 
         guard let ctx = CGContext(
             data: nil, width: microCols, height: microRows, bitsPerComponent: 8, bytesPerRow: microCols * 4,

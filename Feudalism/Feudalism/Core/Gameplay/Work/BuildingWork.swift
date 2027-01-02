@@ -453,17 +453,23 @@ extension GameState {
     /// Promijeni vrata / prolaz na kuli — košta 5 kamena.
     @discardableResult
     func setTowerPassage(placementId: String, mode: TowerPassageMode) -> String? {
+        guard let faction = playerSeat?.id else { return "Nema dvorca." }
+        return setTowerPassage(placementId: placementId, mode: mode, faction: faction)
+    }
+
+    @discardableResult
+    func setTowerPassage(placementId: String, mode: TowerPassageMode, faction: String) -> String? {
         guard let located = locatePlacement(id: placementId),
               TowerKind.isTower(located.placement.objectId) else { return "Nije kula." }
-        guard isOwnedByPlayer(located.placement) else { return "Tuđa kula." }
+        guard owner(of: located.placement) == faction else { return "Tuđa kula." }
         var state = buildingStates[placementId] ?? BuildingState()
         guard state.towerPassage != mode else { return nil }
         let price = TowerPassageMode.upgradePrice
-        if let short = missing(for: price) { return "Nedostaje \(short)." }
-        pay(price)
+        if let short = missing(for: price, faction: faction) { return "Nedostaje \(short)." }
+        pay(price, faction: faction)
         state.towerPassage = mode
         buildingStates[placementId] = state
-        people.mapVersion += 1
+        bumpPeoplePathVersion()
         objectWillChange.send()
         return nil
     }
@@ -471,9 +477,15 @@ extension GameState {
     /// Kupi oružje (zlato + daske) i pošalji 2 inženjera. Ponovni klik na aktivno → skini posadu.
     @discardableResult
     func selectTowerWeapon(placementId: String, weapon: TowerWeapon) -> String? {
+        guard let faction = playerSeat?.id else { return "Nema dvorca." }
+        return selectTowerWeapon(placementId: placementId, weapon: weapon, faction: faction)
+    }
+
+    @discardableResult
+    func selectTowerWeapon(placementId: String, weapon: TowerWeapon, faction: String) -> String? {
         guard let located = locatePlacement(id: placementId),
               let kind = TowerKind.kind(for: located.placement.objectId) else { return "Nije kula." }
-        guard isOwnedByPlayer(located.placement) else { return "Tuđa kula." }
+        guard owner(of: located.placement) == faction else { return "Tuđa kula." }
         if weapon.requiresLargeTower, !kind.allowsHeavyWeapons {
             return "To oružje ide samo na veliku kulu."
         }
@@ -487,8 +499,8 @@ extension GameState {
         }
         if !state.ownsTowerWeapon(weapon) {
             let price = weapon.price
-            if let short = missing(for: price) { return "Nedostaje \(short)." }
-            pay(price)
+            if let short = missing(for: price, faction: faction) { return "Nedostaje \(short)." }
+            pay(price, faction: faction)
             state.towerWeaponsOwned.append(weapon.rawValue)
         }
         pruneTowerWeaponCrew(placementId: placementId, weapon: weapon, state: &state)
@@ -563,17 +575,23 @@ extension GameState {
     /// Kupi košnicu na polju farme cvijeća (4 daske). `plot` = 0…3.
     @discardableResult
     func buyFlowerHive(placementId: String, plot: Int) -> String? {
+        guard let faction = playerSeat?.id else { return "Nema dvorca." }
+        return buyFlowerHive(placementId: placementId, plot: plot, faction: faction)
+    }
+
+    @discardableResult
+    func buyFlowerHive(placementId: String, plot: Int, faction: String) -> String? {
         guard let located = locatePlacement(id: placementId), located.placement.objectId == Flower.objectId else {
             return "Nije farma cvijeća."
         }
         guard (0..<FlowerFarmRules.plotCount).contains(plot) else { return "Nepoznato polje." }
-        guard isOwnedByPlayer(located.placement) else { return "Tuđa farma." }
+        guard owner(of: located.placement) == faction else { return "Tuđa farma." }
         var state = buildingStates[placementId] ?? BuildingState()
         while state.flowerHives.count < FlowerFarmRules.plotCount { state.flowerHives.append(false) }
         guard !state.flowerHives[plot] else { return "Na tom polju već stoji košnica." }
         let price = FlowerFarmRules.hivePrice
-        guard canAfford(price) else { return "Nedostaje \(price.description)." }
-        pay(price)
+        guard canAfford(price, faction: faction) else { return "Nedostaje \(price.description)." }
+        pay(price, faction: faction)
         state.flowerHives[plot] = true
         buildingStates[placementId] = state
         notePlacementsChanged()

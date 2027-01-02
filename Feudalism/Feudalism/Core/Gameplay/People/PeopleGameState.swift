@@ -186,12 +186,23 @@ extension GameState {
     func bindMatchRuntimes() {
         people.onArrive = { [weak self] person in self?.personArrived(person) }
         people.onAdvance = { [weak self] dt in
+            self?.advanceCrossbowReload(dt: dt)
             self?.advanceArcherAttackOrders()
             self?.advancePendingBowHits(dt: dt)
+            self?.publishMatchRenderFrame()
         }
+        publishMatchRenderFrame()
         pathFinder.extraBlocks = { [weak self] layer, row, col in
             guard layer == .surface else { return false }
             return self?.realmSeats.surfaceCastleContains(row: row, col: col) ?? false
+        }
+        people.adjustMoveTarget = { [weak self] person in
+            guard let self, person.isMounted, person.targetLayer == .surface else { return nil }
+            let row = Int(person.targetRow.rounded())
+            let col = Int(person.targetCol.rounded())
+            guard self.realmSeats.surfaceCastleContains(row: row, col: col) else { return nil }
+            let stand = self.cavalryStandSlot(row: person.targetRow, col: person.targetCol)
+            return PathPoint(row: stand.row, col: stand.col, layer: .surface)
         }
         people.findPath = { [weak self] person, from, to in
             guard let self else { return [to] }
@@ -202,6 +213,7 @@ extension GameState {
                 return routed
             }
             let role = person.role
+            let mounted = person.isMounted
             // Jednom po putu: logika, dvorci i stanja zgrada. A* ih pita na svakoj ćeliji.
             let logic = self.mapLogic
             let seats = self.realmSeats.seats
@@ -213,6 +225,8 @@ extension GameState {
             let previousBlocks = self.pathFinder.extraBlocks
             self.pathFinder.extraBlocks = { layer, row, col in
                 guard layer == .surface else { return false }
+                // Krov je hodajući za sve osim konjanika. Konjanik ne ulazi u tlocrt.
+                guard mounted else { return false }
                 return seats.contains { $0.castleContains(row: row, col: col) }
             }
             if needsCastleWalk {
@@ -226,22 +240,23 @@ extension GameState {
                         col: col
                     )
                 }
-                self.pathFinder.castleWalkCanStep = { layer, fr, fc, tr, tc in
-                    CastleWalk.canStep(
-                        logic: logic,
-                        gameMap: map,
-                        buildingStates: buildings,
-                        role: role,
-                        layer: layer,
-                        fromRow: fr,
-                        fromCol: fc,
-                        toRow: tr,
-                        toCol: tc
-                    )
-                }
             } else {
                 self.pathFinder.castleWalkCost = nil
-                self.pathFinder.castleWalkCanStep = nil
+            }
+            self.pathFinder.castleWalkCanStep = { layer, fr, fc, tr, tc in
+                CastleWalk.canStep(
+                    logic: logic,
+                    gameMap: map,
+                    buildingStates: buildings,
+                    role: role,
+                    layer: layer,
+                    fromRow: fr,
+                    fromCol: fc,
+                    toRow: tr,
+                    toCol: tc,
+                    mounted: mounted,
+                    seats: seats
+                )
             }
             defer {
                 self.pathFinder.extraBlocks = previousBlocks
@@ -255,6 +270,7 @@ extension GameState {
                 useUnderground: CandleRules.hasCandles(self, person.factionId)
             )
         }
+        syncPeoplePathVersion()
         oxen.routeOf = { [weak self] depotId in self?.transportLines[depotId]?.corners ?? [] }
         oxen.onUnload = { [weak self] cart in
             guard let self, let faction = self.locatePlacement(id: cart.depotId).flatMap({ self.owner(of: $0.placement) }) else { return true }
@@ -714,8 +730,9 @@ extension GameState {
     }
 
     /// Označeni (kralj / vojska / specijalisti) idu na cilj i stanu oko tog polja.
-    /// Nakon slanja oznaka nestaje; za novu naredbu treba ponovno označiti.
+    /// Oznaka ostaje, pa se ista skupina može poslati ponovno.
     func sendMarkedSoldiers(row: Int, col: Int, layer: MapLayer? = nil) {
+        let sendStarted = CFAbsoluteTimeGetCurrent()
         let group = markedPeople.filter { mark in
             mark.isKing || people.person(id: mark.id)?.canBeMarked == true
         }
@@ -723,17 +740,20 @@ extension GameState {
             markedPeople = group
         }
         let count = group.count
+        let soldiers = group.filter { !$0.isKing }.count
         sendArmy(group, factionId: playerSeat?.id, row: row, col: col, layer: layer)
+        let sendMs = (CFAbsoluteTimeGetCurrent() - sendStarted) * 1000
+        QuickMatchStartLog.note(
+            String(format: "move order send, soldiers=%d, marked=%d, click to send %.1f ms", soldiers, count, sendMs)
+        )
         if !isMapEditorMode, count > 0 {
-            LivePartyLog.shared.noteArmy(
+            MatchHistoryStore.shared.noteArmy(
                 from: self,
                 action: "poslao \(count) jedinica",
                 row: row,
-                col: col
+                col: col,
+                actionId: "action:send_army"
             )
-        }
-        if count > 0 {
-            clearMarkedPeople()
         }
     }
 
@@ -743,6 +763,20 @@ extension GameState {
         groundMark = nil
         attackHoverTargetId = nil
         showsArcherRangeCircles = false
+    }
+
+    /// X i desni klik bez vučenja: skini oznaku i ciljnu točku. Slanje i napad ovo ne zovu.
+    func dismissArmySelection() {
+        clearMarkedPeople()
+        moveOrderMarker = nil
+    }
+
+    /// Početak ili prekid nacrta. Ako je u međuvremenu stigla nova oznaka, stari token je ne briše.
+    func discardMarkDraft(ifEpoch token: Int) {
+        guard token == markedPeopleEpoch else { return }
+        if groundMark != nil { groundMark = nil }
+        if !markedPeople.isEmpty { markedPeople = [] }
+        if moveOrderMarker != nil { moveOrderMarker = nil }
     }
 
     /// Pošalji danu skupinu jedinica frakcije na (row, col).
@@ -782,35 +816,68 @@ extension GameState {
         }
 
         let slots = gatherFormationSlots(count: movers.count, centerRow: row, centerCol: col)
+        var recordedSlots: [MoveDestinationSlot] = []
+        recordedSlots.reserveCapacity(movers.count)
+        var usedSlots = Set<MapCoordinate>()
         // Jedan snapshot za cijelu skupinu. Objava po vojniku na 240 ljudi drži glavnu nit.
+        let snapshotStarted = CFAbsoluteTimeGetCurrent()
         people.beginSnapshotBatch()
         for (index, mover) in movers.enumerated() {
             let slot = slots[min(index, slots.count - 1)]
             switch mover {
             case .king(let fid):
+                let resolvedId = fid.isEmpty ? (playerSeat?.id ?? "") : fid
                 let targetRow = Int(slot.row.rounded())
                 let targetCol = Int(slot.col.rounded())
-                if fid.isEmpty || fid == playerSeat?.id {
+                if resolvedId.isEmpty || resolvedId == playerSeat?.id {
                     movePlayerKing(toRow: targetRow, col: targetCol)
                 } else {
-                    moveKing(factionId: fid, toRow: targetRow, col: targetCol)
+                    moveKing(factionId: resolvedId, toRow: targetRow, col: targetCol)
                 }
+                let kingSeat = realmSeats.seats.first { $0.id == resolvedId }
+                recordedSlots.append(MoveDestinationSlot(
+                    personId: MarkedPerson.kingId(resolvedId),
+                    row: Double(kingSeat?.destinationRow ?? targetRow),
+                    col: Double(kingSeat?.destinationCol ?? targetCol),
+                    layer: destLayer
+                ))
             case .person(let id):
+                var stand = slot
+                if people.person(id: id)?.isMounted == true {
+                    stand = cavalryStandSlot(row: slot.row, col: slot.col, used: usedSlots)
+                }
+                usedSlots.insert(MapCoordinate(row: Int(stand.row.rounded()), col: Int(stand.col.rounded())))
                 people.update(id: id) {
                     $0.activity = .soldierMoving
-                    $0.targetRow = slot.row
-                    $0.targetCol = slot.col
+                    $0.targetRow = stand.row
+                    $0.targetCol = stand.col
                     $0.targetLayer = destLayer
                     $0.pathTarget = nil
                     $0.attackTargetId = nil
                 }
+                recordedSlots.append(MoveDestinationSlot(
+                    personId: id,
+                    row: stand.row,
+                    col: stand.col,
+                    layer: destLayer
+                ))
             }
         }
         people.endSnapshotBatch()
+        if factionId == nil || factionId == playerSeat?.id {
+            lastMoveDestinationSlots = recordedSlots
+        }
+        if factionId == nil || factionId == playerSeat?.id {
+            let snapshotMs = (CFAbsoluteTimeGetCurrent() - snapshotStarted) * 1000
+            QuickMatchStartLog.note(
+                String(format: "move order snapshot, movers=%d, %.1f ms", movers.count, snapshotMs)
+            )
+        }
     }
 
     /// Makni ciljnu točku kad nitko više ne ide prema njoj.
     func clearMoveOrderMarkerIfSettled() {
+        lastMoveDestinationSlots.removeAll { !destinationSlotStillPending($0) }
         guard moveOrderMarker != nil else { return }
         var someoneMoving = false
         if let seat = playerSeat {
@@ -826,6 +893,52 @@ extension GameState {
         if !someoneMoving {
             moveOrderMarker = nil
         }
+    }
+
+    /// Stajališta koja scena treba pokazati: nakon slanja sva preostala, a kad su vojnici opet označeni samo njihova.
+    func visibleMoveDestinationSlots() -> [MoveDestinationSlot] {
+        if !markedPeople.isEmpty {
+            var slots: [MoveDestinationSlot] = []
+            slots.reserveCapacity(markedPeople.count)
+            for mark in markedPeople {
+                if mark.isKing {
+                    let factionId = String(mark.id.dropFirst(5))
+                    guard let seat = realmSeats.seats.first(where: { $0.id == factionId }), seat.kingAlive else { continue }
+                    let destRow = Double(seat.destinationRow)
+                    let destCol = Double(seat.destinationCol)
+                    guard hypot(seat.kingRow - destRow, seat.kingCol - destCol) > 0.15 else { continue }
+                    slots.append(MoveDestinationSlot(
+                        personId: mark.id,
+                        row: destRow,
+                        col: destCol,
+                        layer: .surface
+                    ))
+                } else if let person = people.person(id: mark.id),
+                          person.healthPercent > 0,
+                          person.activity == .soldierMoving {
+                    slots.append(MoveDestinationSlot(
+                        personId: person.id,
+                        row: person.targetRow,
+                        col: person.targetCol,
+                        layer: person.targetLayer
+                    ))
+                }
+            }
+            return slots
+        }
+        return lastMoveDestinationSlots.filter { destinationSlotStillPending($0) }
+    }
+
+    private func destinationSlotStillPending(_ slot: MoveDestinationSlot) -> Bool {
+        if slot.personId.hasPrefix("king:") {
+            let factionId = String(slot.personId.dropFirst(5))
+            guard let seat = realmSeats.seats.first(where: { $0.id == factionId }), seat.kingAlive else { return false }
+            return hypot(seat.kingRow - slot.row, seat.kingCol - slot.col) > 0.15
+        }
+        guard let person = people.person(id: slot.personId), person.healthPercent > 0 else { return false }
+        guard person.activity == .soldierMoving else { return false }
+        return hypot(person.targetRow - slot.row, person.targetCol - slot.col) < 0.35
+            && person.targetLayer == slot.layer
     }
 
     /// Raspored oko ciljnog polja: prvo središte, zatim prstenovi (1 po ćeliji).
@@ -907,6 +1020,70 @@ extension GameState {
         return slots
     }
 
+    /// Konjanik na krovu ili cilj na dvorcu staje na najbliže slobodno tlo uz kocku.
+    func cavalryStandSlot(row: Double, col: Double, used: Set<MapCoordinate> = []) -> (row: Double, col: Double) {
+        let r = Int(row.rounded())
+        let c = Int(col.rounded())
+        let onCastle = realmSeats.surfaceCastleContains(row: r, col: c)
+        let cell = MapCoordinate(row: r, col: c)
+        if !onCastle, !used.contains(cell), isGatherCellFree(row: r, col: c) {
+            return (row, col)
+        }
+        if let beside = nearestGroundBesideCastle(row: r, col: c, used: used) {
+            return (Double(beside.row), Double(beside.col))
+        }
+        return (row, col)
+    }
+
+    func nearestGroundBesideCastle(row: Int, col: Int, used: Set<MapCoordinate> = []) -> (row: Int, col: Int)? {
+        let seats = realmSeats.seats
+        guard let castle = seats.first(where: { $0.castleContains(row: row, col: col) }) ?? seats.first(where: {
+            hypot(Double(row) - $0.castleRow, Double(col) - $0.castleCol) < 8
+        }) else { return nil }
+        let fp = castle.castleFootprint
+        for radius in 1...12 {
+            var best: (row: Int, col: Int, dist: Int)?
+            let minR = fp.row - radius
+            let maxR = fp.row + fp.height - 1 + radius
+            let minC = fp.col - radius
+            let maxC = fp.col + fp.width - 1 + radius
+            for r in minR...maxR {
+                for c in minC...maxC {
+                    let onRing = r == minR || r == maxR || c == minC || c == maxC
+                    guard onRing else { continue }
+                    guard !seats.contains(where: { $0.castleContains(row: r, col: c) }) else { continue }
+                    let coord = MapCoordinate(row: r, col: c)
+                    guard !used.contains(coord), isGatherCellFree(row: r, col: c) else { continue }
+                    let dist = abs(r - row) + abs(c - col)
+                    if best == nil || dist < best!.dist {
+                        best = (r, c, dist)
+                    }
+                }
+            }
+            if let best { return (best.row, best.col) }
+        }
+        return nil
+    }
+
+    /// Učitana partija: kralj na krov, konjanik dolje s krova.
+    func settleCastleRoofOccupants() {
+        realmSeats.snapKingsOntoOwnRoofs()
+        for person in people.people where person.isMounted && person.healthPercent > 0 {
+            let r = Int(person.row.rounded())
+            let c = Int(person.col.rounded())
+            guard realmSeats.surfaceCastleContains(row: r, col: c) else { continue }
+            let stand = cavalryStandSlot(row: person.row, col: person.col)
+            people.update(id: person.id) {
+                $0.row = stand.row
+                $0.col = stand.col
+                $0.targetRow = stand.row
+                $0.targetCol = stand.col
+                $0.waypoints = nil
+                $0.pathTarget = nil
+            }
+        }
+    }
+
     private func isGatherCellFree(row: Int, col: Int) -> Bool {
         guard gameMap.isValid(MapCoordinate(row: row, col: col)),
               let cell = gameMap.cell(row: row, col: col) else { return false }
@@ -926,12 +1103,7 @@ extension GameState {
     }
 
     func tickPeople() {
-        var candleKey = 0
-        for seat in realmSeats.seats {
-            candleKey = candleKey &* 31 &+ (CandleRules.hasCandles(self, seat.id) ? 1 : 0)
-        }
-        let version = ObjectIdentifier(mapLogic).hashValue &+ candleKey
-        if people.mapVersion != version { people.mapVersion = version }
+        syncPeoplePathVersion()
         if !showsGraphics {
             people.advance(dt: 1)
             oxen.advance(dt: 1)

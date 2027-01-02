@@ -539,6 +539,10 @@ private func makeProceduralTerrainGrid(rows: Int, cols: Int) -> SCNGeometry? {
     var vertices: [SCNVector3] = []
     var uvs: [CGPoint] = []
     var indices: [Int32] = []
+    let cellCount = rows * cols
+    vertices.reserveCapacity(cellCount * 4)
+    uvs.reserveCapacity(cellCount * 4)
+    indices.reserveCapacity(cellCount * 6)
     for r in 0..<rows {
         for c in 0..<cols {
             let x0 = -halfW + CGFloat(c) * stepW
@@ -582,20 +586,28 @@ private func makeProceduralTerrainGrid(rows: Int, cols: Int) -> SCNGeometry? {
 /// Teren iz spremljene mape: visine ćelija, ista orijentacija kao ravni teren.
 private func makeHeightTerrainNode(gameMap: GameMap) -> SCNNode {
     let mat = SCNMaterial()
+    let coverStarted = QuickMatchStartLog.now()
     applyTerrainPBRTiled(to: mat, gameMap: gameMap)
+    QuickMatchStartLog.logSceneWait("terrain earth material and cover images", stepStartedAt: coverStarted)
     let node = SCNNode()
+    let meshStarted = QuickMatchStartLog.now()
     if let geo = makeTerrainGeometryWithHeights(gameMap: gameMap) {
         applyHeightTerrainMaterials(to: geo, top: mat, gameMap: gameMap)
         node.geometry = geo
     }
+    QuickMatchStartLog.logSceneWait("height terrain mesh", stepStartedAt: meshStarted)
     node.eulerAngles.x = terrainPlaneRotationX
     node.position = SCNVector3Zero
     node.name = "terrain"
     node.categoryBitMask = SceneHitMask.terrain
     node.renderingOrder = -100
+    let waterStarted = QuickMatchStartLog.now()
     SeaBasin.attach(to: node, gameMap: gameMap)
     InlandWater.attach(to: node, gameMap: gameMap)
+    QuickMatchStartLog.logSceneWait("sea and inland water", stepStartedAt: waterStarted)
+    let plantsStarted = QuickMatchStartLog.now()
     GrassField.attach(to: node, gameMap: gameMap)
+    QuickMatchStartLog.logSceneWait("plants", stepStartedAt: plantsStarted)
     return node
 }
 
@@ -605,7 +617,10 @@ private func makeProceduralTerrainNode(width: CGFloat, height: CGFloat, terrainT
     let cols = max(1, Int(round(width / worldUnitsPerCell)))
     let rows = max(1, Int(round(height / worldUnitsPerCell)))
     let terrainMat = SCNMaterial()
+    let coverStarted = QuickMatchStartLog.now()
     applyTerrainPBRTiled(to: terrainMat, gameMap: gameMap)
+    QuickMatchStartLog.logSceneWait("terrain earth material and cover images", stepStartedAt: coverStarted)
+    let gridStarted = QuickMatchStartLog.now()
     if let gridGeo = makeProceduralTerrainGrid(rows: rows, cols: cols) {
         gridGeo.materials = [terrainMat]
         let planeNode = SCNNode(geometry: gridGeo)
@@ -614,8 +629,11 @@ private func makeProceduralTerrainNode(width: CGFloat, height: CGFloat, terrainT
         planeNode.name = "terrain"
         planeNode.categoryBitMask = SceneHitMask.terrain
         planeNode.renderingOrder = -100
+        QuickMatchStartLog.logSceneWait("procedural terrain grid \(rows)×\(cols)", stepStartedAt: gridStarted)
         if let gameMap {
+            let plantsStarted = QuickMatchStartLog.now()
             GrassField.attach(to: planeNode, gameMap: gameMap)
+            QuickMatchStartLog.logSceneWait("plants", stepStartedAt: plantsStarted)
         }
         return planeNode
     }
@@ -840,6 +858,8 @@ private final class SceneKitMapNSView: NSView {
     }
     /// Desni klik (npr. otkaz place mode) – ne postavlja objekt.
     var onRightClick: (() -> Void)?
+    /// Desni klik bez vučenja skida oznaku vojske. Pan i Escape ovo ne zovu.
+    var onDismissArmySelection: (() -> Void)?
     /// Lijevi klik na dvorac.
     var onCastleClick: (() -> Void)?
     /// Poziva se nakon uspješnog place da se odmah osvježe čvorovi na sceni (ne čeka updateNSView).
@@ -856,7 +876,11 @@ private final class SceneKitMapNSView: NSView {
     private var wallLineStartCell: (row: Int, col: Int)?
     private var wallLineCells: [(Int, Int)] = []
     var isWallLineActive: Bool { wallLineStartCell != nil }
-    private static let clickDragThreshold: CGFloat = 6
+    /// Mouse stays at 6 points. Trackpad uses a larger slop so click jitter does not become a drag.
+    private func pointerMovedPastClick(_ loc: NSPoint) -> Bool {
+        let dist = hypot(loc.x - mouseDownLocation.x, loc.y - mouseDownLocation.y)
+        return MapPointerDrag.exceedsThreshold(distance: dist, useTrackpad: useTrackpad)
+    }
     private var mouseDownLocation: NSPoint = .zero
     private var terrainPaintOrigin: (row: Int, col: Int)?
     private var terrainPaintFar: (row: Int, col: Int)?
@@ -1395,15 +1419,18 @@ private final class SceneKitMapNSView: NSView {
                 self.rightPanLocation = locInView
                 self.rightPanMoved = false
             case .rightMouseDragged:
-                guard self.useTrackpad else { break }
                 let dist = hypot(locInView.x - self.rightPanLocation.x, locInView.y - self.rightPanLocation.y)
-                if dist > Self.clickDragThreshold { self.rightPanMoved = true }
+                if MapPointerDrag.exceedsThreshold(distance: dist, useTrackpad: self.useTrackpad) {
+                    self.rightPanMoved = true
+                }
+                guard self.useTrackpad else { break }
                 if self.rightPanMoved, self.cameraPanAllowed {
                     self.panCamera(from: self.rightPanLocation, to: locInView)
                     self.rightPanLocation = locInView
                 }
             case .rightMouseUp:
-                if !self.useTrackpad || !self.rightPanMoved {
+                let dragged = self.rightPanMoved
+                if !self.useTrackpad || !dragged {
                     self.pendingClickCell = nil
                     self.pendingVertexDot = nil
                     self.pendingCastleClick = false
@@ -1411,6 +1438,9 @@ private final class SceneKitMapNSView: NSView {
                     if self.unitBoxActive { self.cancelUnitSelectionBox() }
                     if self.markOrigin != nil { self.clearGroundMark() }
                     self.onRightClick?()
+                }
+                if MapPointerDrag.rightClickClearsArmySelection(draggedPastThreshold: dragged) {
+                    self.onDismissArmySelection?()
                 }
                 self.rightPanMoved = false
             default:
@@ -1860,7 +1890,24 @@ private final class SceneKitMapNSView: NSView {
         if markOrigin != nil {
             clearGroundMark()
         }
+        rightPanLocation = convert(event.locationInWindow, from: nil)
+        rightPanMoved = false
         onRightClick?()
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        let loc = convert(event.locationInWindow, from: nil)
+        let dist = hypot(loc.x - rightPanLocation.x, loc.y - rightPanLocation.y)
+        if MapPointerDrag.exceedsThreshold(distance: dist, useTrackpad: useTrackpad) {
+            rightPanMoved = true
+        }
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        if MapPointerDrag.rightClickClearsArmySelection(draggedPastThreshold: rightPanMoved) {
+            onDismissArmySelection?()
+        }
+        rightPanMoved = false
     }
 
     private func panCamera(from: NSPoint, to loc: NSPoint) {
@@ -1900,8 +1947,7 @@ private final class SceneKitMapNSView: NSView {
             return
         }
         if canUnitBoxSelect, terrainPaintOrigin == nil, !riverHandleEditing, !isTerrainEditMode {
-            let dist = hypot(loc.x - mouseDownLocation.x, loc.y - mouseDownLocation.y)
-            if dist > Self.clickDragThreshold {
+            if pointerMovedPastClick(loc) {
                 beginUnitSelectionBox(at: loc)
                 lastPanLocation = loc
                 return
@@ -1922,8 +1968,7 @@ private final class SceneKitMapNSView: NSView {
             return
         }
         if isTerrainEditMode, let origin = terrainPaintOrigin {
-            let dist = hypot(loc.x - mouseDownLocation.x, loc.y - mouseDownLocation.y)
-            if dist > Self.clickDragThreshold {
+            if pointerMovedPastClick(loc) {
                 terrainPaintDragging = true
                 pendingClickCell = nil
             }
@@ -1952,9 +1997,9 @@ private final class SceneKitMapNSView: NSView {
             return
         }
         if !isPanning {
-            let dist = hypot(loc.x - mouseDownLocation.x, loc.y - mouseDownLocation.y)
-            if dist > Self.clickDragThreshold { pendingClickCell = nil; pendingVertexDot = nil; pendingCastleClick = false }
-            if cameraPanAllowed && handPanMode && dist > Self.clickDragThreshold {
+            let dragged = pointerMovedPastClick(loc)
+            if dragged { pendingClickCell = nil; pendingVertexDot = nil; pendingCastleClick = false }
+            if cameraPanAllowed && handPanMode && dragged {
                 isPanning = true
                 onPanStart?(mouseDownLocation)
                 NSCursor.closedHand.push()
@@ -2611,15 +2656,12 @@ private func refreshClimbAccessArrows(
 /// Crveni znak napada iznad neprijatelja ispod pokazivača. Prati cilj dok se miče.
 private func refreshAttackMark(
     _ node: SCNNode?,
-    targetId: String?,
-    gameState: GameState,
-    viewUnderground: Bool,
+    pose: MatchAttackMarkPose?,
     rows: Int,
     cols: Int
 ) {
     guard let node else { return }
-    guard let targetId, gameState.selectionHasBowSoldiers(),
-          let pose = attackMarkPose(targetId: targetId, gameState: gameState, viewUnderground: viewUnderground) else {
+    guard let pose else {
         node.childNodes.forEach { $0.removeFromParentNode() }
         node.isHidden = true
         return
@@ -2639,43 +2681,6 @@ private func refreshAttackMark(
     let x = CGFloat(pose.col) * cell - halfW + cell / 2
     let z = CGFloat(pose.row) * cell - halfH + cell / 2
     node.position = SCNVector3(x, pose.y, z)
-}
-
-private func attackMarkPose(
-    targetId: String,
-    gameState: GameState,
-    viewUnderground: Bool
-) -> (row: Double, col: Double, y: CGFloat)? {
-    if targetId.hasPrefix("king:") {
-        guard !viewUnderground else { return nil }
-        let factionId = String(targetId.dropFirst(5))
-        guard let seat = gameState.seat(of: factionId), seat.kingAlive else { return nil }
-        let ground = gameState.gameMap.vertexHeightAt(
-            vertexRow: Int(seat.kingRow.rounded()),
-            vertexCol: Int(seat.kingCol.rounded())
-        )
-        return (seat.kingRow, seat.kingCol, ground)
-    }
-    guard let person = gameState.people.person(id: targetId),
-          person.healthPercent > 0,
-          person.isVisible,
-          (person.layer == .underground) == viewUnderground else { return nil }
-    let y: CGFloat
-    if person.layer == .underground {
-        y = -Underground.depthMeters
-    } else {
-        let ground = gameState.gameMap.vertexHeightAt(
-            vertexRow: Int(person.row.rounded()),
-            vertexCol: Int(person.col.rounded())
-        )
-        let elev = CastleWalk.walkElevation(
-            state: gameState,
-            row: Int(person.row.rounded()),
-            col: Int(person.col.rounded())
-        )
-        y = ground + elev
-    }
-    return (person.row, person.col, y)
 }
 
 private func makeAttackMarkNode() -> SCNNode {
@@ -2725,6 +2730,17 @@ private func makeAttackMarkNode() -> SCNNode {
 }
 
 /// Ciljna točka poteza: mala svijetla točka na polju.
+private func roofStandElevation(row: Int, col: Int, seats: [KingRenderSnapshot]) -> CGFloat {
+    seats.contains {
+        RealmSeat.castleContains(
+            castleRow: $0.castleRow,
+            castleCol: $0.castleCol,
+            row: row,
+            col: col
+        )
+    } ? CastleWalk.castleRoofWalkHeight : 0
+}
+
 private func refreshMoveOrderMarker(
     _ node: SCNNode?,
     marker: MoveOrderMarker?,
@@ -2732,6 +2748,7 @@ private func refreshMoveOrderMarker(
     rows: Int,
     cols: Int,
     gameMap: GameMap,
+    seats: [KingRenderSnapshot],
     lastKey: inout String?
 ) {
     guard let node else { return }
@@ -2756,7 +2773,8 @@ private func refreshMoveOrderMarker(
     let x = CGFloat(marker.col) * cell - halfW + cell / 2
     let z = CGFloat(marker.row) * cell - halfH + cell / 2
     let ground = gameMap.vertexHeightAt(vertexRow: marker.row, vertexCol: marker.col)
-    let yBase: CGFloat = marker.layer == .underground ? -Underground.depthMeters : ground
+    let roof = marker.layer == .underground ? 0 : roofStandElevation(row: marker.row, col: marker.col, seats: seats)
+    let yBase: CGFloat = marker.layer == .underground ? -Underground.depthMeters : ground + roof
 
     let disc = SCNCylinder(radius: cell * 0.18, height: 0.06)
     let discMat = SCNMaterial()
@@ -2786,6 +2804,68 @@ private func refreshMoveOrderMarker(
         SCNAction.scale(to: 1.18, duration: 0.45),
         SCNAction.scale(to: 0.92, duration: 0.45)
     ])))
+}
+
+private let destinationSlotGeometry: SCNGeometry = {
+    let disc = SCNCylinder(radius: 0.16, height: 0.04)
+    let mat = SCNMaterial()
+    mat.diffuse.contents = NSColor(red: 0.98, green: 0.86, blue: 0.28, alpha: 0.88)
+    mat.emission.contents = NSColor(red: 0.85, green: 0.7, blue: 0.16, alpha: 1)
+    mat.lightingModel = .constant
+    disc.materials = [mat]
+    return disc
+}()
+
+/// Buduća stajališta: jedna jeftina pločica po utoru. Čvorovi se recikliraju dok se ciljevi ne promijene.
+private func refreshMoveDestinationSlots(
+    _ node: SCNNode?,
+    slots: [MoveDestinationSlot],
+    viewUnderground: Bool,
+    rows: Int,
+    cols: Int,
+    gameMap: GameMap,
+    seats: [KingRenderSnapshot],
+    lastSlots: inout [MoveDestinationSlot]?,
+    lastViewUnderground: inout Bool?
+) {
+    guard let node else { return }
+    let shown = slots.filter { ($0.layer == .underground) == viewUnderground }
+    if shown == lastSlots, viewUnderground == lastViewUnderground { return }
+    lastSlots = shown
+    lastViewUnderground = viewUnderground
+    guard !shown.isEmpty, rows > 0, cols > 0 else {
+        node.childNodes.forEach { $0.removeFromParentNode() }
+        return
+    }
+
+    let cell = MapScale.worldUnitsPerMapCell
+    let halfW = MapScale.worldWidth(cols: cols) / 2
+    let halfH = MapScale.worldHeight(rows: rows) / 2
+    while node.childNodes.count > shown.count {
+        node.childNodes.last?.removeFromParentNode()
+    }
+    while node.childNodes.count < shown.count {
+        let mark = SCNNode(geometry: destinationSlotGeometry)
+        mark.categoryBitMask = 1
+        mark.renderingOrder = 898
+        node.addChildNode(mark)
+    }
+    for (index, slot) in shown.enumerated() {
+        let mark = node.childNodes[index]
+        mark.name = "dest-\(slot.personId)"
+        let x = CGFloat(slot.col) * cell - halfW + cell / 2
+        let z = CGFloat(slot.row) * cell - halfH + cell / 2
+        let ground = gameMap.vertexHeightAt(
+            vertexRow: Int(slot.row.rounded()),
+            vertexCol: Int(slot.col.rounded())
+        )
+        let roof = slot.layer == .underground
+            ? 0
+            : roofStandElevation(row: Int(slot.row.rounded()), col: Int(slot.col.rounded()), seats: seats)
+        let yBase: CGFloat = slot.layer == .underground ? -Underground.depthMeters : ground + roof
+        mark.position = SCNVector3(x, yBase + 0.05, z)
+        if mark.isHidden { mark.isHidden = false }
+    }
 }
 
 /// Kvadrat oznake vojske: samo lagana prozirna zelena ploha na tlu (bez gornjeg obruba).
@@ -3558,11 +3638,13 @@ struct SceneKitMapView: NSViewRepresentable {
         let rows = gameState.gameMap.rows
         let cols = gameState.gameMap.cols
         var level: LoadedLevel?
+        let terrainStarted = QuickMatchStartLog.now()
         // Solo i mapa iz datoteke: teren iz ćelija, podloga je tlo.
         if gameState.isSoloMode && !gameState.isMapEditorMode {
             let terrain = makeHeightTerrainNode(gameMap: gameState.gameMap)
             terrain.position = SCNVector3Zero
             scene.rootNode.addChildNode(terrain)
+            QuickMatchStartLog.logSceneWait("height terrain mesh, water, plants", stepStartedAt: terrainStarted)
             return
         }
         // Map Editor: nikad ne koristiti cache level – teren mora biti točno rows×cols s 40×40 world jedinicama po ćeliji.
@@ -3585,6 +3667,7 @@ struct SceneKitMapView: NSViewRepresentable {
             let terrain = makeHeightTerrainNode(gameMap: gameState.gameMap)
             terrain.position = SCNVector3Zero
             scene.rootNode.addChildNode(terrain)
+            QuickMatchStartLog.logSceneWait("height terrain mesh, water, plants", stepStartedAt: terrainStarted)
             return
         } else {
             level = gameState.currentLevelName.flatMap { SceneKitLevelLoader.load(name: $0, bundle: .main) }
@@ -3601,11 +3684,13 @@ struct SceneKitMapView: NSViewRepresentable {
                 let fallbackPlane = makeProceduralTerrainNode(width: w, height: h, terrainTexture: terrainTextureOnMainThread, gameMap: gameState.gameMap)
                 scene.rootNode.addChildNode(fallbackPlane)
             }
+            QuickMatchStartLog.logSceneWait("loaded level terrain", stepStartedAt: terrainStarted)
         } else {
             let w = effectiveMapWorldW(cols: cols)
             let h = effectiveMapWorldH(rows: rows)
             let planeNode = makeProceduralTerrainNode(width: w, height: h, terrainTexture: terrainTextureOnMainThread, gameMap: gameState.gameMap)
             scene.rootNode.addChildNode(planeNode)
+            QuickMatchStartLog.logSceneWait("procedural terrain mesh and plants", stepStartedAt: terrainStarted)
         }
     }
 
@@ -3659,6 +3744,11 @@ struct SceneKitMapView: NSViewRepresentable {
         return (cameraNode, cameraTarget, pivotIndicator)
     }
 
+    private func ensurePlacementTemplatesAndGhosts(coord: Coordinator, scene: SCNScene) {
+        guard coord.placementTemplates.isEmpty, coord.ghostNodes.isEmpty else { return }
+        setupPlacementTemplatesAndGhosts(coord: coord, scene: scene, loader: GameAssetLoader.shared)
+    }
+
     private func setupPlacementTemplatesAndGhosts(coord: Coordinator, scene: SCNScene, loader: GameAssetLoader) {
         for config in SceneKitPlacementRegistry.allConfigs {
             // Wall uvijek gradimo svježe (bez cachea) da ne ostane stari minijaturni node.
@@ -3678,6 +3768,10 @@ struct SceneKitMapView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSView {
+        let sceneBuildStarted = QuickMatchStartLog.now()
+        QuickMatchStartLog.logSceneWait("scene build start, map=\(gameState.gameMap.rows)×\(gameState.gameMap.cols), placements=\(gameState.gameMap.placements.count)")
+        let coord = context.coordinator
+        coord.sceneBuildInProgress = true
         let container = SceneKitMapNSView()
         container.wantsLayer = true
         let scnView = SCNView()
@@ -3718,11 +3812,14 @@ struct SceneKitMapView: NSViewRepresentable {
         let loader = GameAssetLoader.shared
         setupSceneAndTerrain(into: scene, loader: loader, terrainTexture: nil)
 
-        let coord = context.coordinator
+        // Verzije odmah, da prvi updateNSView usred makeNSView ne radi puni rebuild terena.
+        coord.lastTerrainPadVersion = gameState.editorCellsVersion
+        coord.lastTerrainPlacementVersion = gameState.placementsVersion
         container.onWillDetach = { [weak coord] in coord?.retired = true }
         let zoom = gameState.mapCameraSettings.currentZoom
         let div40 = gridDivisionsBuilding(rows: rows, cols: cols)
         let div10 = gridDivisionsDisplay(rows: rows, cols: cols)
+        let gridBuildStarted = QuickMatchStartLog.now()
         if isMapEditorGridMode {
             if gridShow10 {
                 let n10 = setupGridNode(zoom: zoom, gridDivisions: div10, mapWidth: mapWidth, mapHeight: mapHeight, gameMap: gameState.gameMap, rows: rows, cols: cols)
@@ -3744,6 +3841,7 @@ struct SceneKitMapView: NSViewRepresentable {
             coord.gridNode10 = nil
             coord.gridNode40 = nil
         }
+        QuickMatchStartLog.logSceneWait("map grid", stepStartedAt: gridBuildStarted)
 
         let placementsNode = SCNNode()
         placementsNode.name = "placements"
@@ -3796,6 +3894,10 @@ struct SceneKitMapView: NSViewRepresentable {
         moveOrderMarkerNode.name = "moveOrderMarker"
         moveOrderMarkerNode.categoryBitMask = 1
         scene.rootNode.addChildNode(moveOrderMarkerNode)
+        let moveDestinationSlotsNode = SCNNode()
+        moveDestinationSlotsNode.name = "moveDestinationSlots"
+        moveDestinationSlotsNode.categoryBitMask = 1
+        scene.rootNode.addChildNode(moveDestinationSlotsNode)
         let climbAccessArrowsNode = SCNNode()
         climbAccessArrowsNode.name = "climbAccessArrows"
         climbAccessArrowsNode.categoryBitMask = 0
@@ -3831,13 +3933,21 @@ struct SceneKitMapView: NSViewRepresentable {
         coord.wallLinePreviewNode = wallLinePreviewNode
         coord.groundMarkNode = groundMarkNode
         coord.moveOrderMarkerNode = moveOrderMarkerNode
+        coord.moveDestinationSlotsNode = moveDestinationSlotsNode
         coord.climbAccessArrowsNode = climbAccessArrowsNode
         coord.combatShotsNode = combatShotsNode
         coord.rangeCirclesNode = rangeCirclesNode
         coord.attackMarkNode = attackMarkNode
         coord.mapRows = rows
         coord.mapCols = cols
-        setupPlacementTemplatesAndGhosts(coord: coord, scene: scene, loader: loader)
+        let templatesStarted = QuickMatchStartLog.now()
+        // Prazna Brza partija nema građevina. Predlošci i duhovi se slažu tek pri prvom postavljanju.
+        if gameState.activeMap.placements.isEmpty, gameState.gameMap.placements.isEmpty {
+            QuickMatchStartLog.logSceneWait("placement templates and ghosts", stepStartedAt: templatesStarted)
+        } else {
+            setupPlacementTemplatesAndGhosts(coord: coord, scene: scene, loader: loader)
+            QuickMatchStartLog.logSceneWait("placement templates and ghosts", stepStartedAt: templatesStarted)
+        }
 
         let opt = terrainBrushOption ?? .size1
         let brushPreviewOverlay = SCNNode()
@@ -3922,6 +4032,9 @@ struct SceneKitMapView: NSViewRepresentable {
             coord.brushPreviewOverlayNode?.isHidden = true
 
             let objId = gameState.selectedPlacementObjectId
+            if objId != nil, let scene = coord.scene {
+                ensurePlacementTemplatesAndGhosts(coord: coord, scene: scene)
+            }
             coord.ghostNodes.values.forEach { $0.isHidden = true }
             guard let objectId = objId, SceneKitPlacementRegistry.placeableObjectIds.contains(objectId),
                   let ghost = coord.ghostNodes[objectId],
@@ -4048,6 +4161,9 @@ struct SceneKitMapView: NSViewRepresentable {
             for (row, col) in cellsCopy {
                 wallObjectIds[MapCoordinate(row: row, col: col)] = objectId
             }
+            if let scene = coord.scene {
+                ensurePlacementTemplatesAndGhosts(coord: coord, scene: scene)
+            }
             refreshWallLinePreview(
                 coord.wallLinePreviewNode,
                 cells: cellsCopy,
@@ -4103,6 +4219,7 @@ struct SceneKitMapView: NSViewRepresentable {
         scnView.isPlaying = true
         applyRenderQuality(to: scnView, gameState: gameState)
         coord.gameState = gameState
+        gameState.publishMatchRenderFrame()
         coord.mapViewContainer = container
         coord.animatedZoom = CGFloat(gameState.mapCameraSettings.currentZoom)
         scnView.delegate = coord
@@ -4120,8 +4237,10 @@ struct SceneKitMapView: NSViewRepresentable {
         coord.lastTerrainHeightsChecksum = isTerrainEditMode
             ? terrainHeightsChecksum(gameMap: gameState.gameMap)
             : 0
+        coord.sceneBuildInProgress = false
         // Ne diži isLevelReady odmah — pričekaj par render frejmova da mesh/placemeni stignu.
         coord.pendingLevelReadyFrames = 3
+        QuickMatchStartLog.logSceneWait("scene build finished, waiting for first frames", stepStartedAt: sceneBuildStarted)
 
         container.onPanStart = { _ in }
         container.onPanLock = { [gameState] worldDX, worldDZ in
@@ -4210,6 +4329,9 @@ struct SceneKitMapView: NSViewRepresentable {
             if container.isEraseMode, let onRemoveAt = onRemoveAt {
                 onRemoveAt(row, col)
                 if let node = coord.placementsNode {
+                    if let scene = coord.scene {
+                        ensurePlacementTemplatesAndGhosts(coord: coord, scene: scene)
+                    }
                     refreshPlacements(node, placements: gameState.activeMap.placements, templates: coord.placementTemplates, mapRows: coord.mapRows, mapCols: coord.mapCols)
                     coord.lastPlacementsCount = gameState.activeMap.placements.count
                 }
@@ -4251,6 +4373,9 @@ struct SceneKitMapView: NSViewRepresentable {
                 let ok = gameState.placeSelectedObjectAt(row: row, col: col)
                 placementDebug("placeSelectedObjectAt object=\(objId) row=\(row) col=\(col) ok=\(ok)")
                 if ok, let node = coord.placementsNode {
+                    if let scene = coord.scene {
+                        ensurePlacementTemplatesAndGhosts(coord: coord, scene: scene)
+                    }
                     refreshPlacements(node, placements: gameState.activeMap.placements, templates: coord.placementTemplates, mapRows: coord.mapRows, mapCols: coord.mapCols)
                     coord.lastPlacementsCount = gameState.activeMap.placements.count
                 }
@@ -4265,6 +4390,11 @@ struct SceneKitMapView: NSViewRepresentable {
                     gameState.selectedPlacementObjectId = nil
                     gameState.inspectedBuildingTitle = nil
                 }
+            }
+        }
+        container.onDismissArmySelection = { [gameState] in
+            DispatchQueue.main.async {
+                gameState.dismissArmySelection()
             }
         }
         container.onPlacementError = { [gameState] msg in
@@ -4527,6 +4657,10 @@ struct SceneKitMapView: NSViewRepresentable {
         guard let container = nsView as? SceneKitMapNSView,
               container.scnView != nil else { return }
         let coord = context.coordinator
+        if !coord.loggedFirstViewUpdate {
+            coord.loggedFirstViewUpdate = true
+            QuickMatchStartLog.logSceneWait("first map view update")
+        }
 
         let wasTerrain = coord.isTerrainEditMode
         coord.isTerrainEditMode = isTerrainEditMode
@@ -4584,6 +4718,11 @@ struct SceneKitMapView: NSViewRepresentable {
                 }
             }
         }
+        container.onDismissArmySelection = { [gameState] in
+            DispatchQueue.main.async {
+                gameState.dismissArmySelection()
+            }
+        }
         // Ne zvati makeFirstResponder / invalidateCursorRects ovdje — uzrokuje NSHostingView reentrancy.
 
         // Mapa (rootNode, teren, grid, placements) se NIKAD ne dira – samo kamera i target.
@@ -4613,6 +4752,9 @@ struct SceneKitMapView: NSViewRepresentable {
             pivot.isHidden = !showPivotIndicator
         }
         let selectedId = gameState.selectedPlacementObjectId
+        if selectedId != nil, let scene = coord.scene {
+            ensurePlacementTemplatesAndGhosts(coord: coord, scene: scene)
+        }
         for (objectId, ghost) in coord.ghostNodes {
             ghost.isHidden = selectedId != objectId
         }
@@ -4625,6 +4767,9 @@ struct SceneKitMapView: NSViewRepresentable {
         let placements = gameState.activeMap.placements
         if placements.count != coord.lastPlacementsCount || gameState.placementsVersion != coord.lastPlacementsVersion,
            let node = coord.placementsNode {
+            if !placements.isEmpty, let scene = coord.scene {
+                ensurePlacementTemplatesAndGhosts(coord: coord, scene: scene)
+            }
             refreshPlacements(node, placements: placements, templates: coord.placementTemplates, mapRows: rows, mapCols: cols)
             coord.lastPlacementsCount = placements.count
             coord.lastPlacementsVersion = gameState.placementsVersion
@@ -4697,9 +4842,11 @@ struct SceneKitMapView: NSViewRepresentable {
         let terrainChecksum = isTerrainEditMode ? terrainHeightsChecksum(gameMap: gameState.gameMap) : coord.lastTerrainHeightsChecksum
         let padVersion = gameState.editorCellsVersion
         let placeVersion = gameState.placementsVersion
-        let terrainNeedsRebuild = (isTerrainEditMode && (terrainChecksum != coord.lastTerrainHeightsChecksum || !wasTerrain))
+        let terrainNeedsRebuild = !coord.sceneBuildInProgress && (
+            (isTerrainEditMode && (terrainChecksum != coord.lastTerrainHeightsChecksum || !wasTerrain))
             || padVersion != coord.lastTerrainPadVersion
-        if placeVersion != coord.lastTerrainPlacementVersion {
+        )
+        if !coord.sceneBuildInProgress, placeVersion != coord.lastTerrainPlacementVersion {
             coord.lastTerrainPlacementVersion = placeVersion
             if let scene = coord.scene, let terrain = findTerrainInHierarchy(scene.rootNode) {
                 GrassField.attach(to: terrain, gameMap: gameState.gameMap)
@@ -4711,6 +4858,8 @@ struct SceneKitMapView: NSViewRepresentable {
         }
         if terrainNeedsRebuild, let scene = coord.scene, let terrain = findTerrainInHierarchy(scene.rootNode),
            let newGeo = makeTerrainGeometryWithHeights(gameMap: gameState.gameMap) {
+            let rebuildStarted = QuickMatchStartLog.now()
+            QuickMatchStartLog.logSceneWait("full terrain rebuild started")
             let oldMat = terrain.geometry?.materials.first ?? SCNMaterial()
             applyTerrainPBRTiled(to: oldMat, gameMap: gameState.gameMap)
             // Element 0 = gornja ploha i bokovi kopna (ista zemlja), zatim dno (podzemlje).
@@ -4729,6 +4878,7 @@ struct SceneKitMapView: NSViewRepresentable {
                 InlandWater.attach(to: terrain, gameMap: gameState.gameMap)
             }
             GrassField.attach(to: terrain, gameMap: gameState.gameMap)
+            QuickMatchStartLog.logSceneWait("full terrain rebuild finished", stepStartedAt: rebuildStarted)
         }
 
         // Map Editor – overlay: dok traje drag, SceneKit callback već crta preview (ne prepisuj).
@@ -4761,6 +4911,7 @@ struct SceneKitMapView: NSViewRepresentable {
         }
 
         // Ne osvježavaj placements ovdje – inače se pri svakom updateNSView (rotacija, zoom) cijela scena zidova gradi iznova (39 MB .obj + reapplyTexture) → pad FPS. Osvježavanje samo u onClick (place) i nakon onRemoveAt (erase).
+        gameState.publishMatchRenderFrame()
     }
 
     /// Vizualni čvor na mjestu pivota (gdje kamera gleda) – mali disk + križ.
@@ -5877,7 +6028,12 @@ struct SceneKitMapView: NSViewRepresentable {
                 vertexRow: Int(seat.kingRow.rounded()),
                 vertexCol: Int(seat.kingCol.rounded())
             )
-            if footprintHits(row: seat.kingRow, col: seat.kingCol, y: ground, height: 1.8) {
+            let elev = CastleWalk.walkElevation(
+                state: gameState,
+                row: Int(seat.kingRow.rounded()),
+                col: Int(seat.kingCol.rounded())
+            )
+            if footprintHits(row: seat.kingRow, col: seat.kingCol, y: ground + elev, height: 1.8) {
                 marked.append(MarkedPerson(id: MarkedPerson.kingId(seat.id), name: "Kralj", colorHex: seat.colorHex))
             }
         }
@@ -5893,13 +6049,11 @@ struct SceneKitMapView: NSViewRepresentable {
                     vertexRow: Int(person.row.rounded()),
                     vertexCol: Int(person.col.rounded())
                 )
-                let elev: CGFloat = person.role == .soldier
-                    ? CastleWalk.walkElevation(
-                        state: gameState,
-                        row: Int(person.row.rounded()),
-                        col: Int(person.col.rounded())
-                    )
-                    : 0
+                let elev = CastleWalk.walkElevation(
+                    state: gameState,
+                    row: Int(person.row.rounded()),
+                    col: Int(person.col.rounded())
+                )
                 y = ground + elev
             }
             if footprintHits(row: person.row, col: person.col, y: y, height: 1.7) {
@@ -5988,11 +6142,16 @@ struct SceneKitMapView: NSViewRepresentable {
                     vertexRow: Int(seat.kingRow.rounded()),
                     vertexCol: Int(seat.kingCol.rounded())
                 )
+                let elev = CastleWalk.walkElevation(
+                    state: gameState,
+                    row: Int(seat.kingRow.rounded()),
+                    col: Int(seat.kingCol.rounded())
+                )
                 consider(
                     id: MarkedPerson.kingId(seat.id),
                     row: seat.kingRow,
                     col: seat.kingCol,
-                    y: ground,
+                    y: ground + elev,
                     height: 1.8
                 )
             }
@@ -6019,11 +6178,15 @@ struct SceneKitMapView: NSViewRepresentable {
                         farRow: pair.1.row,
                         farCol: pair.1.col
                     )
-                    gameState.groundMark = mark
-                    gameState.markedPeople = gameState.people(inside: mark)
+                    if gameState.groundMark != mark {
+                        gameState.groundMark = mark
+                    }
+                    gameState.applyUnitBoxMark(gameState.people(inside: mark))
                 } else {
                     // Samo makni zeleni preview; označene osobe ostaju do cancel / novog nacrta.
-                    gameState.groundMark = nil
+                    if gameState.groundMark != nil {
+                        gameState.groundMark = nil
+                    }
                 }
             }
         }
@@ -6044,22 +6207,28 @@ struct SceneKitMapView: NSViewRepresentable {
                     farRow: far.row,
                     farCol: far.col
                 )
-                gameState.groundMark = nil
-                gameState.markedPeople = gameState.people(inside: mark)
+                if gameState.groundMark != nil {
+                    gameState.groundMark = nil
+                }
+                let started = QuickMatchStartLog.now()
+                let next = gameState.people(inside: mark)
+                gameState.applyUnitBoxMark(next)
+                let markMs = (QuickMatchStartLog.now() - started) * 1000
+                QuickMatchStartLog.note(
+                    String(format: "unit mark, count=%d, %.1f ms", next.count, markMs)
+                )
             }
         }
         container.onGroundMarkDraftStarted = { [gameState] in
+            let token = gameState.markedPeopleEpoch
             DispatchQueue.main.async {
-                gameState.groundMark = nil
-                gameState.markedPeople = []
-                gameState.moveOrderMarker = nil
+                gameState.discardMarkDraft(ifEpoch: token)
             }
         }
         container.onGroundMarkCancelled = { [gameState] in
+            let token = gameState.markedPeopleEpoch
             DispatchQueue.main.async {
-                gameState.groundMark = nil
-                gameState.markedPeople = []
-                gameState.moveOrderMarker = nil
+                gameState.discardMarkDraft(ifEpoch: token)
             }
         }
         let enabled = !gameState.isMapEditorMode
@@ -6070,23 +6239,31 @@ struct SceneKitMapView: NSViewRepresentable {
         container.setGroundMarkEnabled(enabled)
         container.onUnitSelectionBoxPreview = { [weak container, gameState] rect in
             guard let container, let scnView = container.scnView else { return }
-            gameState.groundMark = nil
-            gameState.moveOrderMarker = nil
-            gameState.markedPeople = markedPeople(
+            if gameState.groundMark != nil { gameState.groundMark = nil }
+            if gameState.moveOrderMarker != nil { gameState.moveOrderMarker = nil }
+            gameState.applyUnitBoxMark(
+                markedPeople(
+                    inScreenRect: rect,
+                    scnView: scnView,
+                    container: container,
+                    gameState: gameState
+                )
+            )
+        }
+        container.onUnitSelectionBoxCommit = { [weak container, gameState] rect in
+            guard let container, let scnView = container.scnView else { return }
+            if gameState.groundMark != nil { gameState.groundMark = nil }
+            let started = QuickMatchStartLog.now()
+            let next = markedPeople(
                 inScreenRect: rect,
                 scnView: scnView,
                 container: container,
                 gameState: gameState
             )
-        }
-        container.onUnitSelectionBoxCommit = { [weak container, gameState] rect in
-            guard let container, let scnView = container.scnView else { return }
-            gameState.groundMark = nil
-            gameState.markedPeople = markedPeople(
-                inScreenRect: rect,
-                scnView: scnView,
-                container: container,
-                gameState: gameState
+            gameState.applyUnitBoxMark(next)
+            let markMs = (QuickMatchStartLog.now() - started) * 1000
+            QuickMatchStartLog.note(
+                String(format: "unit mark, count=%d, %.1f ms", next.count, markMs)
             )
         }
         container.hasMarkedSoldiers = { [gameState] in
@@ -6129,9 +6306,12 @@ struct SceneKitMapView: NSViewRepresentable {
             return hits.first(where: { !$0.isKing })?.id ?? hits.first?.id
         }
         container.onSelectUnit = { [gameState] id in
-            DispatchQueue.main.async {
-                gameState.markClickedPerson(id: id)
-            }
+            let started = QuickMatchStartLog.now()
+            gameState.markClickedPerson(id: id)
+            let markMs = (QuickMatchStartLog.now() - started) * 1000
+            QuickMatchStartLog.note(
+                String(format: "unit mark, count=%d, %.1f ms", gameState.markedPeople.count, markMs)
+            )
         }
         container.onMoveOrder = { [weak container, gameState] row, col in
             DispatchQueue.main.async {
@@ -6193,6 +6373,9 @@ struct SceneKitMapView: NSViewRepresentable {
         var groundMarkNode: SCNNode?
         var moveOrderMarkerNode: SCNNode?
         var lastMoveOrderMarkerKey: String?
+        var moveDestinationSlotsNode: SCNNode?
+        var lastMoveDestinationSlots: [MoveDestinationSlot]?
+        var lastMoveDestinationViewUnderground: Bool?
         var climbAccessArrowsNode: SCNNode?
         var lastClimbAccessArrowsKey: String?
         var combatShotsNode: SCNNode?
@@ -6218,6 +6401,10 @@ struct SceneKitMapView: NSViewRepresentable {
         var lastTerrainHeightsChecksum: Double = 0
         var lastTerrainPadVersion: Int = -1
         var lastTerrainPlacementVersion: Int = -1
+        /// Dok makeNSView slaže scenu, updateNSView ne smije ponovo slagati teren, vodu i biljke.
+        var sceneBuildInProgress: Bool = false
+        var loggedFirstSceneFrame = false
+        var loggedFirstViewUpdate = false
         var isTerrainEditMode: Bool = false
         var onTerrainEdit: ((Int, Int) -> Void)?
         var onTerrainAddBrushSelection: ((Int, Int) -> Void)?
@@ -6259,14 +6446,24 @@ struct SceneKitMapView: NSViewRepresentable {
         var pendingLevelReadyFrames: Int = 0
 
         func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-            guard !retired, gameState?.isShowingMainMenu != true else { return }
+            let frame = gameState?.copyMatchRenderFrame() ?? MatchRenderFrame()
+            guard !retired, !frame.isShowingMainMenu else { return }
             PerformanceMonitor.shared.noteFrame(at: time)
             if pendingLevelReadyFrames > 0 {
+                if !loggedFirstSceneFrame {
+                    loggedFirstSceneFrame = true
+                    QuickMatchStartLog.logSceneWait("first frame")
+                }
                 pendingLevelReadyFrames -= 1
-                if pendingLevelReadyFrames == 0, let gs = gameState, !gs.isLevelReady {
+                if pendingLevelReadyFrames == 0, let gs = gameState, !frame.isLevelReady {
                     DispatchQueue.main.async {
                         gs.levelLoadingMessage = nil
+                        if gs.isQuickMatchPractice {
+                            QuickMatchStartLog.log("graphics scene ready")
+                            QuickMatchStartLog.endSceneWait()
+                        }
                         gs.isLevelReady = true
+                        gs.publishMatchRenderFrame()
                     }
                 }
             }
@@ -6276,12 +6473,14 @@ struct SceneKitMapView: NSViewRepresentable {
             let rot: CGFloat
             let targetDepth: CGFloat
             let targetOrbit: CGFloat
-            if let gs = gameState {
-                targetZoom = gs.mapCameraSettings.currentZoom
-                pan = gs.mapCameraSettings.panOffset
-                rot = gs.mapCameraSettings.mapRotation
+            if gameState != nil {
+                // Kamera je zaključana; pan ostaje gladak i između kadrova ljudi.
+                let camera = gameState?.mapCameraSettings ?? frame.camera
+                targetZoom = camera.currentZoom
+                pan = camera.panOffset
+                rot = camera.mapRotation
                 targetDepth = 0
-                targetOrbit = gs.mapCameraSettings.isTopDown ? 0 : 1
+                targetOrbit = camera.isTopDown ? 0 : 1
             } else {
                 targetZoom = animatedZoom
                 pan = .zero
@@ -6304,110 +6503,103 @@ struct SceneKitMapView: NSViewRepresentable {
                 h + animatedDepth,
                 pan.y + cos(r) * orbitRadius
             )
+            guard let gameMap = frame.gameMap else { return }
             if let gs = gameState, let stores = placementsNode {
-                let key = AppleBasketShapes.stockKey(gs)
+                let key = frame.pantryStockKey
                 if key != pantryStockKey {
                     pantryStockKey = key
-                    AppleBasketShapes.refreshPantries(in: stores, gameState: gs)
+                    DispatchQueue.main.async {
+                        AppleBasketShapes.refreshPantries(in: stores, gameState: gs)
+                    }
                 }
             }
             if let gs = gameState, let warehouseNode {
-                let key = WarehouseStacks.stockKey(gs)
+                let key = frame.warehouseStockKey
                 if key != warehouseStockKey {
                     warehouseStockKey = key
-                    lastWarehouseEpoch = gs.warehouseGoodsEpoch
-                    WarehouseStacks.syncWorld(on: warehouseNode, gameState: gs, rows: mapRows, cols: mapCols)
+                    lastWarehouseEpoch = frame.warehouseGoodsEpoch
+                    let rows = mapRows
+                    let cols = mapCols
+                    DispatchQueue.main.async {
+                        WarehouseStacks.syncWorld(on: warehouseNode, gameState: gs, rows: rows, cols: cols)
+                    }
                 }
             }
-            if let gs = gameState, let seats = seatsNode {
-                let markedKing = Set(gs.markedPeople.filter(\.isKing).compactMap { mark -> String? in
-                    let id = mark.id
-                    guard id.hasPrefix("king:") else { return nil }
-                    return String(id.dropFirst(5))
-                })
+            if let seats = seatsNode {
                 syncRealmSeats(
                     on: seats,
-                    snapshots: gs.realmSeats.copySnapshots(),
-                    rings: gs.populationRing.copySnapshots(),
+                    snapshots: frame.seatSnapshots,
+                    rings: frame.populationRings,
                     rows: mapRows,
                     cols: mapCols,
-                    gameMap: gs.gameMap,
-                    markedKingFactionIds: markedKing
+                    gameMap: gameMap,
+                    markedKingFactionIds: frame.markedKingFactionIds
                 )
             }
-            if let gs = gameState, let peopleNode {
-                let markedIds = Set(gs.markedPeople.map(\.id))
-                let snaps = gs.people.copySnapshots().map { snap -> PersonRenderSnapshot in
-                    var copy = snap
-                    copy.marked = markedIds.contains(snap.id)
-                    // Visina samo za vojnike — ranije za sve na surface = O(ljudi) po frejmu.
-                    if snap.role == .soldier {
-                        copy.walkElevation = Double(
-                            CastleWalk.walkElevation(
-                                state: gs,
-                                row: Int(snap.row.rounded()),
-                                col: Int(snap.col.rounded())
-                            )
-                        )
-                    }
-                    return copy
-                }
-                syncPeople(on: peopleNode, snapshots: snaps, rows: mapRows, cols: mapCols, viewUnderground: gs.isUndergroundView, gameMap: gs.gameMap)
-            }
-            if let gs = gameState {
-                refreshMoveOrderMarker(
-                    moveOrderMarkerNode,
-                    marker: gs.moveOrderMarker,
-                    viewUnderground: gs.isUndergroundView,
+            if let peopleNode {
+                syncPeople(
+                    on: peopleNode,
+                    snapshots: frame.peopleSnapshots,
                     rows: mapRows,
                     cols: mapCols,
-                    gameMap: gs.gameMap,
-                    lastKey: &lastMoveOrderMarkerKey
+                    viewUnderground: frame.isUndergroundView,
+                    gameMap: gameMap
                 )
-                let showClimb = !gs.isUndergroundView && gs.markedPeople.contains { mark in
-                    if mark.isKing { return true }
-                    return gs.people.person(id: mark.id)?.role == .soldier
-                }
-                let climbPoints: [ClimbAccessPoint]
-                if showClimb {
-                    let cacheKey = "\(gs.mapLogic.surface.placements.count)_\(gs.buildingStates.count)_\(gs.placementsVersion)"
-                    if cacheKey == lastClimbAccessCacheKey, let cached = cachedClimbAccessPoints {
-                        climbPoints = cached
-                    } else {
-                        let computed = CastleWalk.climbAccessPoints(state: gs)
-                        cachedClimbAccessPoints = computed
-                        lastClimbAccessCacheKey = cacheKey
-                        climbPoints = computed
-                    }
+            }
+            refreshMoveOrderMarker(
+                moveOrderMarkerNode,
+                marker: frame.moveOrderMarker,
+                viewUnderground: frame.isUndergroundView,
+                rows: mapRows,
+                cols: mapCols,
+                gameMap: gameMap,
+                seats: frame.seatSnapshots,
+                lastKey: &lastMoveOrderMarkerKey
+            )
+            refreshMoveDestinationSlots(
+                moveDestinationSlotsNode,
+                slots: frame.destinationSlots,
+                viewUnderground: frame.isUndergroundView,
+                rows: mapRows,
+                cols: mapCols,
+                gameMap: gameMap,
+                seats: frame.seatSnapshots,
+                lastSlots: &lastMoveDestinationSlots,
+                lastViewUnderground: &lastMoveDestinationViewUnderground
+            )
+            let climbPoints: [ClimbAccessPoint]
+            if frame.showClimb {
+                if frame.climbCacheKey == lastClimbAccessCacheKey, let cached = cachedClimbAccessPoints {
+                    climbPoints = cached
                 } else {
-                    climbPoints = []
-                    if lastClimbAccessArrowsKey != "off" {
-                        cachedClimbAccessPoints = nil
-                        lastClimbAccessCacheKey = nil
-                    }
+                    cachedClimbAccessPoints = frame.climbPoints
+                    lastClimbAccessCacheKey = frame.climbCacheKey
+                    climbPoints = frame.climbPoints
                 }
-                refreshClimbAccessArrows(
-                    climbAccessArrowsNode,
-                    points: climbPoints,
-                    viewUnderground: gs.isUndergroundView,
-                    rows: mapRows,
-                    cols: mapCols,
-                    gameMap: gs.gameMap,
-                    lastKey: &lastClimbAccessArrowsKey
-                )
+            } else {
+                climbPoints = []
+                if lastClimbAccessArrowsKey != "off" {
+                    cachedClimbAccessPoints = nil
+                    lastClimbAccessCacheKey = nil
+                }
             }
-            if let gs = gameState {
-                refreshAttackMark(
-                    attackMarkNode,
-                    targetId: gs.attackHoverTargetId,
-                    gameState: gs,
-                    viewUnderground: gs.isUndergroundView,
-                    rows: mapRows,
-                    cols: mapCols
-                )
-            }
+            refreshClimbAccessArrows(
+                climbAccessArrowsNode,
+                points: climbPoints,
+                viewUnderground: frame.isUndergroundView,
+                rows: mapRows,
+                cols: mapCols,
+                gameMap: gameMap,
+                lastKey: &lastClimbAccessArrowsKey
+            )
+            refreshAttackMark(
+                attackMarkNode,
+                pose: frame.attackPose,
+                rows: mapRows,
+                cols: mapCols
+            )
             if let gs = gameState, let combatShotsNode {
-                lastCombatShotEpoch = gs.combatShotEpoch
+                lastCombatShotEpoch = frame.combatShotEpoch
                 let rows = mapRows
                 let cols = mapCols
                 let drawShots = { [weak gs, weak combatShotsNode] in
@@ -6420,7 +6612,10 @@ struct SceneKitMapView: NSViewRepresentable {
                         shots: shots,
                         rows: rows,
                         cols: cols,
-                        gameMap: gs.gameMap
+                        gameMap: gs.gameMap,
+                        walkElevation: { row, col in
+                            CastleWalk.walkElevation(state: gs, row: row, col: col)
+                        }
                     )
                 }
                 if Thread.isMainThread {
@@ -6429,29 +6624,31 @@ struct SceneKitMapView: NSViewRepresentable {
                     DispatchQueue.main.async(execute: drawShots)
                 }
             }
-            if let gs = gameState {
-                refreshRangeCircles(
-                    on: rangeCirclesNode,
-                    circles: gs.selectedRangeCircles(),
-                    rows: mapRows,
-                    cols: mapCols,
-                    gameMap: gs.gameMap,
-                    viewUnderground: gs.isUndergroundView
-                )
+            refreshRangeCircles(
+                on: rangeCirclesNode,
+                circles: frame.rangeCircles,
+                rows: mapRows,
+                cols: mapCols,
+                gameMap: gameMap,
+                viewUnderground: frame.isUndergroundView,
+                standElevation: { [gameState] row, col in
+                    if let gs = gameState {
+                        return CastleWalk.walkElevation(state: gs, row: row, col: col)
+                    }
+                    return roofStandElevation(row: row, col: col, seats: frame.seatSnapshots)
+                }
+            )
+            if let transportNode {
+                syncTransport(on: transportNode, lines: frame.transportLines, oxen: frame.oxenSnapshots,
+                              editingId: frame.editingTransportId, rows: mapRows, cols: mapCols)
             }
-            if let gs = gameState, let transportNode {
-                syncTransport(on: transportNode, lines: gs.transportLines, oxen: gs.oxen.copySnapshots(),
-                              editingId: gs.editingTransportId, rows: mapRows, cols: mapCols)
-            }
-            if let gs = gameState, let warehouseNode {
-                let stores = gs.mapLogic.allPlacements.map(\.placement).filter { StorageKind.of(buildingId: $0.objectId) != nil }
-                syncWarehouse(on: warehouseNode, layouts: gs.warehouseLayouts, stores: stores,
-                              editing: gs.editingWarehouseRoute, inspectedId: gs.inspectedPlacementId,
+            if let warehouseNode {
+                syncWarehouse(on: warehouseNode, layouts: frame.warehouseLayouts, stores: frame.warehouseStores,
+                              editing: frame.editingWarehouseRoute, inspectedId: frame.inspectedPlacementId,
                               rows: mapRows, cols: mapCols)
             }
-            if let gs = gameState, let buildingAlertsNode {
-                let alerts = gs.isMapEditorMode ? [] : gs.buildingAlerts.copySnapshots()
-                syncBuildingAlerts(on: buildingAlertsNode, snapshots: alerts, rows: mapRows, cols: mapCols)
+            if let buildingAlertsNode {
+                syncBuildingAlerts(on: buildingAlertsNode, snapshots: frame.buildingAlerts, rows: mapRows, cols: mapCols)
             }
             // Ne pozivaj updateGhostFromCurrentMouseLocation ovdje – renderer radi na pozadinskoj niti (renderingQueue),
             // a convertPoint/bounds moraju na main thread. Ghost i brush ažuriraju se u onMouseMove (mouseMoved/mouseEntered).

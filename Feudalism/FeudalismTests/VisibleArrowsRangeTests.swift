@@ -60,7 +60,7 @@ struct VisibleArrowsRangeTests {
         #expect(circles.count == 1)
         #expect(circles.first?.personId == "a-bow")
         #expect(circles.first?.range == CombatRules.bowRange)
-        #expect(circles.first?.range == 6)
+        #expect(circles.first?.range == 12)
 
         state.toggleArcherRangeCircles()
         #expect(state.showsArcherRangeCircles == false)

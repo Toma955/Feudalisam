@@ -48,18 +48,15 @@ struct ArcherAttackOrderTests {
         #expect(state.markedPeople.map(\.id) == ["a-bow"])
     }
 
-    @Test("after the attack order the selection is cleared")
-    func attackOrderClearsSelection() {
+    @Test("after the attack order the selection stays")
+    func attackOrderKeepsSelection() {
         let state = makeMatch()
         state.people.add(soldier(id: "a-bow", faction: "alpha", row: 20, col: 20, type: .archer))
         state.people.add(soldier(id: "b-sword", faction: "beta", row: 20, col: 24, type: .swordsman))
         state.markClickedPerson(id: "a-bow")
-        state.groundMark = GroundMark(originRow: 19, originCol: 19, farRow: 21, farCol: 21)
         #expect(state.markedPeople.map(\.id) == ["a-bow"])
         #expect(state.orderMarkedBowAttack(targetId: "b-sword"))
-        #expect(state.markedPeople.isEmpty)
-        #expect(state.groundMark == nil)
-        #expect(state.attackHoverTargetId == nil)
+        #expect(state.markedPeople.map(\.id) == ["a-bow"])
     }
 
     private func makeMatch() -> GameState {

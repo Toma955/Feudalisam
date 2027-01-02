@@ -146,8 +146,22 @@ final class AILordProfileStore: ObservableObject {
 
     func weights(for profile: AILordProfile) -> AILordWeights? {
         let id = profile.activeWeightsLevelId
-        if let w = weights[id] { return w }
-        return weights[profile.levelId]
+        if let w = weights[id] { return expandedWeightsIfNeeded(w, levelId: id) }
+        if let w = weights[profile.levelId] { return expandedWeightsIfNeeded(w, levelId: profile.levelId) }
+        return nil
+    }
+
+    /// Stari lordovi ostaju igrivi kad rječnik dobije nove poteze: `loadOrCreate` / ovo širenje.
+    private func expandedWeightsIfNeeded(_ saved: AILordWeights, levelId: String) -> AILordWeights {
+        let vocabulary = notebook.vocabulary
+        if saved.fits(vocabulary) { return saved }
+        let empty = SystemAIRoster.emptyMatrixLevelIds.contains(levelId)
+        if let expanded = saved.expanded(to: vocabulary, zeroFill: empty) {
+            weights[levelId] = expanded
+            AILordWeightsStore.save(expanded)
+            return expanded
+        }
+        return saved
     }
 
     /// Aktivni jezik (temelj / 1.5 / 2.0…).
