@@ -3,8 +3,8 @@
 //  Feudalism
 //
 //  Zajednička bilježnica i leveli AI lordova.
-//  Bilježnica sadrži opća pravila igre (AILordRulebook); stranice za učenje su još prazne,
-//  svaki level je 0.0.
+//  Bilježnica sadrži opća pravila igre (AILordRulebook); stranice za učenje su još prazne.
+//  Svaki lord ima Temelj 1.0, Osnovni vojni 1.0 i Ratovanje koje trening diže od 0.
 //
 
 import Foundation
@@ -79,18 +79,152 @@ struct AILordNotebookPage: Codable, Equatable, Identifiable {
     }
 }
 
-/// Jedan level. `value` je ocjena za prikaz; matrice parametara su u AILordWeights (datoteka po levelu).
-/// Lordovi ga dijele tako da imaju isti `id`.
+/// Tri levela jednog lorda. Matrice parametara su u AILordWeights (datoteka po levelu).
+/// Lordovi dijele zapis kad imaju isti `id`.
+/// `value` prati ratovanje radi starijeg prikaza (radar).
 struct AILordLevel: Codable, Equatable, Identifiable {
+    static let starterFoundation = 1.0
+    static let starterBasicMilitary = 1.0
+    static let starterWarfare = 0.0
+    static let displayCap = 10.0
+
     let id: String
+    /// Stari jedan broj. Nakon migracije jednak je `warfare`.
     var value: Double
+    /// Temelj. Trening i ratovanje ga ne mijenjaju.
+    var foundation: Double
+    /// Osnovni vojni pod. Trening ga ne treba ponovno graditi.
+    var basicMilitary: Double
+    /// Ratovanje. Kreće od 0; Učenje diže samo ovaj broj.
+    var warfare: Double
+
+    static func starter(id: String) -> AILordLevel {
+        AILordLevel(
+            id: id,
+            value: starterWarfare,
+            foundation: starterFoundation,
+            basicMilitary: starterBasicMilitary,
+            warfare: starterWarfare
+        )
+    }
 
     static func empty(id: String) -> AILordLevel {
-        AILordLevel(id: id, value: 0.0)
+        starter(id: id)
+    }
+
+    /// Stari save: temelj i osnovni vojni, ratovanje 0 ili stari `value` kao raniji trening.
+    mutating func migrateAndEnsureFloors() {
+        if foundation < Self.starterFoundation {
+            foundation = Self.starterFoundation
+        }
+        if basicMilitary < Self.starterBasicMilitary {
+            basicMilitary = Self.starterBasicMilitary
+        }
+        if warfare < 0 {
+            warfare = 0
+        }
+        value = warfare
+    }
+
+    mutating func raiseWarfare(by amount: Double) {
+        guard amount > 0 else { return }
+        warfare = min(100, warfare + amount)
+        value = warfare
+    }
+
+    mutating func resetWarfareKeepingFloors() {
+        warfare = Self.starterWarfare
+        value = warfare
+        migrateAndEnsureFloors()
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, value, foundation, basicMilitary, warfare
+    }
+
+    init(id: String, value: Double, foundation: Double, basicMilitary: Double, warfare: Double) {
+        self.id = id
+        self.value = value
+        self.foundation = foundation
+        self.basicMilitary = basicMilitary
+        self.warfare = warfare
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        let legacy = try c.decodeIfPresent(Double.self, forKey: .value) ?? 0
+        foundation = try c.decodeIfPresent(Double.self, forKey: .foundation) ?? Self.starterFoundation
+        basicMilitary = try c.decodeIfPresent(Double.self, forKey: .basicMilitary) ?? Self.starterBasicMilitary
+        if let savedWarfare = try c.decodeIfPresent(Double.self, forKey: .warfare) {
+            warfare = savedWarfare
+        } else {
+            // Stari jedan level: ako je bio trening, to je ratovanje.
+            warfare = max(0, legacy)
+        }
+        value = warfare
+        migrateAndEnsureFloors()
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(warfare, forKey: .value)
+        try c.encode(foundation, forKey: .foundation)
+        try c.encode(basicMilitary, forKey: .basicMilitary)
+        try c.encode(warfare, forKey: .warfare)
     }
 }
 
-/// Osnovna postava: 16 lordova, jedna prazna bilježnica, 16 praznih levela.
+/// Ratne odluke iz rječnika: vojska, pomak, napad, stav i slično.
+enum AILordWarfareActions {
+    static func isWarfareAction(_ id: String) -> Bool {
+        if id.hasPrefix("action:select_group:") { return true }
+        if id.hasPrefix("action:tower_weapon:") { return true }
+        switch id {
+        case "action:mark_army",
+             "action:send_army",
+             "action:stance:sword",
+             "action:stance:shield",
+             "action:ranged_attack",
+             "action:clear_mark",
+             "action:king_wander_on",
+             "action:king_wander_off":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Broj ratnih odluka u snimkama. Gradnja iz okvira se ne broji.
+    static func decisionCount(in records: [MatchHistoryRecord]) -> Int {
+        var n = 0
+        for record in records {
+            for decision in record.decisions ?? [] {
+                guard let actionId = AIMatchPolicyTraining.resolvedActionId(decision) else { continue }
+                if isWarfareAction(actionId) { n += 1 }
+            }
+        }
+        return n
+    }
+
+    /// Lekcije koje smiju ući u Učenje. Gradnja, porez, čekanje i obuka nisu ratovanje.
+    static func isWarfareLesson(_ lesson: AIMatchLesson) -> Bool {
+        if isWarfareAction(lesson.id) { return true }
+        switch lesson.id {
+        case "no-weapons", "no-walls", "no-army":
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func warfareLessons(in lessons: [AIMatchLesson]) -> [AIMatchLesson] {
+        lessons.filter(isWarfareLesson)
+    }
+}
+
+/// Osnovna postava: 16 lordova, jedna prazna bilježnica, 16 starter levela.
 enum AILordRoster {
     static let count = 16
 
@@ -129,7 +263,7 @@ enum AILordRoster {
     }
 
     static func makeLevels() -> [AILordLevel] {
-        seeds.map { AILordLevel.empty(id: $0.levelId) }
+        seeds.map { AILordLevel.starter(id: $0.levelId) }
     }
 
     static func makeProfiles() -> [AILordProfile] {

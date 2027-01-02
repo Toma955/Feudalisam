@@ -79,6 +79,7 @@ final class AILordProfileStore: ObservableObject {
         }
         ensureExtraAIRosters()
         ensureAllModelSlots()
+        ensureAllLevelFloors()
         save()
         loadWeights()
     }
@@ -235,7 +236,36 @@ final class AILordProfileStore: ObservableObject {
     }
 
     func level(for profile: AILordProfile) -> AILordLevel {
-        levels.first { $0.id == profile.levelId } ?? .empty(id: profile.levelId)
+        if let found = levels.first(where: { $0.id == profile.levelId }) {
+            var copy = found
+            copy.migrateAndEnsureFloors()
+            return copy
+        }
+        return .starter(id: profile.levelId)
+    }
+
+    /// Stari saveovi: svaki lord dobije Temelj i Osnovni vojni; ratovanje ostaje ili krene od 0.
+    @discardableResult
+    func ensureAllLevelFloors() -> Bool {
+        var changed = false
+        for profile in profiles {
+            if !levels.contains(where: { $0.id == profile.levelId }) {
+                levels.append(.starter(id: profile.levelId))
+                changed = true
+            }
+        }
+        for i in levels.indices {
+            let before = levels[i]
+            levels[i].migrateAndEnsureFloors()
+            if levels[i] != before { changed = true }
+        }
+        if changed { objectWillChange.send() }
+        return changed
+    }
+
+    func warfareDecisionCount(matchIds: [String]) -> Int {
+        let records = matchIds.compactMap { MatchHistoryStore.shared.record(id: $0) }
+        return AILordWarfareActions.decisionCount(in: records)
     }
 
     /// Ako su stari profili bez ikone/boje, dodaj im zadane vrijednosti.
@@ -321,9 +351,6 @@ final class AILordProfileStore: ObservableObject {
             weights[wid] = levelWeights
             AILordWeightsStore.save(levelWeights)
             profile.modelVersion += 1
-            if let index = levels.firstIndex(where: { $0.id == profile.levelId }) {
-                levels[index].value = min(100, levels[index].value + Double(lessons.count) * 0.15)
-            }
             updateProfile(profile)
         }
         save()
@@ -367,16 +394,14 @@ final class AILordProfileStore: ObservableObject {
             AILordWeightsStore.save(levelWeights)
             profile.modelVersion += 1
             profile.experienceLevel = min(99, profile.experienceLevel + 1)
-            if let index = levels.firstIndex(where: { $0.id == profile.levelId }) {
-                levels[index].value = min(100, levels[index].value + Double(lessons.count) * 0.4)
-            }
             updateProfile(profile)
         }
         save()
         return notes
     }
 
-    /// Trening: 1) novi jezik (kopija), 2) katalog, 3) partija. Temelj 1.0 se ne dira.
+    /// Trening: 1) novi jezik (kopija), 2) samo ratne lekcije i uzorci. Temelj 1.0 se ne dira.
+    /// Bez ratnih odluka ne dira težine, inačicu, iskustvo ni Ratovanje.
     @discardableResult
     func trainFromMatches(
         profileIds: [String],
@@ -387,19 +412,25 @@ final class AILordProfileStore: ObservableObject {
         onStep: ((Int, Double) -> Void)? = nil
     ) -> [AITrainingNote] {
         var notes: [AITrainingNote] = []
+        let vocabulary = notebook.vocabulary
+        let records = matchIds.compactMap { MatchHistoryStore.shared.record(id: $0) }
+        let warfareCount = AILordWarfareActions.decisionCount(in: records)
+        // Bez ratnih odluka: težine, inačica, iskustvo i Ratovanje ostaju.
+        guard warfareCount > 0 else {
+            onStep?(max(1, epochs), 0.25)
+            return notes
+        }
+
         if studyCatalog {
             for id in profileIds {
                 _ = openTrainingSlot(profileId: id)
             }
-            notes.append(contentsOf: studyCatalogLaw(profileIds: profileIds))
             onStep?(0, 0.05)
         } else {
             ensureCatalogLaw()
         }
 
-        let vocabulary = notebook.vocabulary
-        let records = matchIds.compactMap { MatchHistoryStore.shared.record(id: $0) }
-        let lessons = AIMatchReview.lessons(in: records)
+        let lessons = AILordWarfareActions.warfareLessons(in: AIMatchReview.lessons(in: records))
         let judged = judgments.isEmpty ? AIMatchDecisionAnalysis.judge(records: records) : judgments
 
         struct SignedSample {
@@ -424,12 +455,16 @@ final class AILordProfileStore: ObservableObject {
             }
         }
 
-        notes.append(contentsOf: train(
-            profileIds: profileIds,
-            lessons: lessons,
-            matchIds: matchIds,
-            studyCatalog: false
-        ))
+        if !lessons.isEmpty {
+            notes.append(contentsOf: train(
+                profileIds: profileIds,
+                lessons: lessons,
+                matchIds: matchIds,
+                studyCatalog: false
+            ))
+        }
+
+        signed.removeAll { !AILordWarfareActions.isWarfareAction($0.sample.actionId) }
 
         guard !signed.isEmpty else {
             onStep?(max(1, epochs), 0.25)
@@ -481,14 +516,35 @@ final class AILordProfileStore: ObservableObject {
             lesson: AIMatchLesson(
                 id: "policy-signed",
                 title: "Politika s ocjenama",
-                detail: "Uzoraka \(signed.count): \(goodN) dobrih, \(badN) loših (ostatak neutralno).",
+                detail: "Ratnih uzoraka \(signed.count): \(goodN) dobrih, \(badN) loših (ostatak neutralno).",
                 trait: "patience",
                 delta: 0
             ),
             applied: Float(signed.count)
         ))
+        raiseWarfare(profileIds: profileIds, sampleCount: warfareCount)
         save()
         return notes
+    }
+
+    /// Diže samo ratovanje. Temelj i osnovni vojni ostaju.
+    private func raiseWarfare(profileIds: [String], sampleCount: Int) {
+        guard sampleCount > 0 else { return }
+        let bump = min(8.0, max(0.4, Double(min(sampleCount, 20)) * 0.2))
+        var seen = Set<String>()
+        for id in profileIds {
+            guard let profile = profile(id: id) else { continue }
+            guard seen.insert(profile.levelId).inserted else { continue }
+            if let index = levels.firstIndex(where: { $0.id == profile.levelId }) {
+                levels[index].migrateAndEnsureFloors()
+                levels[index].raiseWarfare(by: bump)
+            } else {
+                var created = AILordLevel.starter(id: profile.levelId)
+                created.raiseWarfare(by: bump)
+                levels.append(created)
+            }
+        }
+        objectWillChange.send()
     }
 
     /// Predviđanje: prvo katalog, zatim „što slijedi“ uz ograničen vid.
@@ -599,9 +655,6 @@ final class AILordProfileStore: ObservableObject {
                 AILordWeightsStore.save(levelWeights)
                 profile.modelVersion += 1
                 profile.experienceLevel = min(99, profile.experienceLevel + 1)
-                if let index = levels.firstIndex(where: { $0.id == profile.levelId }) {
-                    levels[index].value = min(100, levels[index].value + Double(lessons.count) * 0.4)
-                }
                 updateProfile(profile)
             }
         }
@@ -633,7 +686,9 @@ final class AILordProfileStore: ObservableObject {
             profile.experienceLevel = 1
             profile.modelVersion = max(1, profile.modelVersion + 1)
             if let index = levels.firstIndex(where: { $0.id == profile.levelId }) {
-                levels[index].value = 0
+                levels[index].resetWarfareKeepingFloors()
+            } else {
+                levels.append(.starter(id: profile.levelId))
             }
             if let i = profiles.firstIndex(where: { $0.id == id }) {
                 profiles[i] = profile
@@ -829,6 +884,11 @@ final class AILordProfileStore: ObservableObject {
     func addProfile(_ profile: AILordProfile) {
         guard !profiles.contains(where: { $0.id == profile.id }) else { return }
         profiles.append(profile)
+        if !levels.contains(where: { $0.id == profile.levelId }) {
+            levels.append(.starter(id: profile.levelId))
+        } else if let i = levels.firstIndex(where: { $0.id == profile.levelId }) {
+            levels[i].migrateAndEnsureFloors()
+        }
         if weights[profile.levelId] == nil {
             let empty = SystemAIRoster.emptyMatrixLevelIds.contains(profile.levelId)
             weights[profile.levelId] = AILordWeightsStore.loadOrCreate(
@@ -875,7 +935,9 @@ final class AILordProfileStore: ObservableObject {
         }
         for level in extraLevels {
             if !levels.contains(where: { $0.id == level.id }) {
-                levels.append(level)
+                var seeded = level
+                seeded.migrateAndEnsureFloors()
+                levels.append(seeded)
                 changed = true
             }
         }

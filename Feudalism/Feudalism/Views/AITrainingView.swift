@@ -228,26 +228,37 @@ struct AITrainingView: View {
             Text("1. Označi AI lordove koje želiš trenirati.")
                 .font(.system(size: 14))
                 .foregroundStyle(.white.opacity(0.8))
+            HStack(spacing: 8) {
+                actionButton(
+                    "Označi sve",
+                    enabled: !session.training && !lords.profiles.isEmpty
+                ) { selectAllLords() }
+                actionButton(
+                    "Odznači",
+                    enabled: !session.training && !session.selectedLords.isEmpty
+                ) { clearSelectedLords() }
+                Spacer(minLength: 0)
+                Text("\(session.selectedLords.count)/\(lords.profiles.count)")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            Text("Učenje trenira samo označene. Temelj i osnovni vojni ostaju; Učenje diže ratovanje.")
+                .font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.5))
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 8)], spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 8)], spacing: 8) {
                     ForEach(lords.profiles) { profile in
-                        toggleRow(
-                            title: profile.localizedName(language: gameState.appLanguage),
-                            detail: "inačica \(profile.modelVersion) · level \(String(format: "%.1f", lords.level(for: profile).value))",
-                            on: session.selectedLords.contains(profile.id)
-                        ) {
-                            toggleLord(profile.id)
-                        }
+                        lordToggleRow(profile)
                     }
                 }
             }
-            .frame(maxHeight: 160)
+            .frame(maxHeight: 280)
             if !session.selectedLords.isEmpty {
                 actionButton(
                     "Resetiraj znanje označenih",
                     enabled: !session.training
                 ) { resetSelectedKnowledge() }
-                Text("Briše naučene težine, level i bilježnicu (osim katalog-zakona). Lord ostaje; uči ispočetka.")
+                Text("Briše istrenirane težine, ratovanje i bilježnicu (osim katalog-zakona). Temelj i osnovni vojni ostaju. Lord ostaje; ratovanje uči ispočetka.")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.5))
                 if !resetLine.isEmpty {
@@ -708,7 +719,7 @@ struct AITrainingView: View {
 
     private var learningMode: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Učenje upisuje težine: dobre odluke se jačaju, loše se kažnjavaju.")
+            Text("Učenje trenira ratovanje označenih lordova: dobre ratne odluke se jačaju, loše se kažnjavaju. Temelj i osnovni vojni ostaju.")
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.7))
             actionButton(
@@ -728,7 +739,7 @@ struct AITrainingView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.65))
             } else if trained {
-                Text("Trening je upisan u težine lordova.")
+                Text("Trening je upisan. Ratovanje označenih lordova vidiš u koraku 1.")
                     .font(.custom("Georgia", size: 16))
                     .foregroundStyle(.white.opacity(0.92))
             }
@@ -1025,6 +1036,64 @@ struct AITrainingView: View {
         }
     }
 
+    private func lordToggleRow(_ profile: AILordProfile) -> some View {
+        let on = session.selectedLords.contains(profile.id)
+        let level = lords.level(for: profile)
+        return Button {
+            toggleLord(profile.id)
+        } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(on ? .yellow : .white.opacity(0.45))
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(profile.localizedName(language: gameState.appLanguage))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                    Text("inačica \(profile.modelVersion)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.55))
+                    levelBar("Temelj", value: level.foundation, tint: Color(red: 0.55, green: 0.75, blue: 0.95), locked: true)
+                    levelBar("Osnovni vojni", value: level.basicMilitary, tint: Color(red: 0.85, green: 0.7, blue: 0.35), locked: true)
+                    levelBar("Ratovanje", value: level.warfare, tint: Color(red: 0.95, green: 0.45, blue: 0.35), locked: false)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(8)
+            .background(on ? Color.yellow.opacity(0.12) : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func levelBar(_ title: String, value: Double, tint: Color, locked: Bool) -> some View {
+        let fill = min(1, max(0, value / AILordLevel.displayCap))
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+                if locked {
+                    Text("pod")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.white.opacity(0.4))
+                }
+                Spacer(minLength: 4)
+                Text(String(format: "%.1f", value))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.1))
+                    Capsule()
+                        .fill(tint.opacity(0.9))
+                        .frame(width: max(fill > 0 ? 4 : 0, geo.size.width * CGFloat(fill)))
+                }
+            }
+            .frame(height: 6)
+        }
+    }
+
     private func toggleRow(title: String, detail: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 8) {
@@ -1063,6 +1132,14 @@ struct AITrainingView: View {
         if session.selectedLords.contains(id) { session.selectedLords.remove(id) } else { session.selectedLords.insert(id) }
     }
 
+    private func selectAllLords() {
+        session.selectedLords = Set(lords.profiles.map(\.id))
+    }
+
+    private func clearSelectedLords() {
+        session.selectedLords = []
+    }
+
     private func toggleMatch(_ id: String) {
         if session.selectedMatchIds.contains(id) { session.selectedMatchIds.remove(id) } else { session.selectedMatchIds.insert(id) }
         trained = false
@@ -1081,7 +1158,7 @@ struct AITrainingView: View {
         let n = lords.resetKnowledge(profileIds: ids)
         resetLine = n == 0
             ? "Nije bilo što resetirati."
-            : "Znanje resetirano za \(n) lordova — politika, level i bilježnica prazni."
+            : "Znanje resetirano za \(n) lordova — ratovanje i bilježnica prazni; temelj i osnovni vojni ostaju."
         statusLine = resetLine
         samples = []
         trained = false
@@ -1237,11 +1314,16 @@ struct AITrainingView: View {
             AIMatchDecisionAnalysis.persistJudgments(judgments, into: history)
             analyzed = true
         }
+        let warfareCount = lords.warfareDecisionCount(matchIds: matchIds)
+        let beforeWarfare = Dictionary(uniqueKeysWithValues: ids.compactMap { id -> (String, Double)? in
+            guard let profile = lords.profile(id: id) else { return nil }
+            return (id, lords.level(for: profile).warfare)
+        })
         training = true
         trained = false
         session.setProgress(.learning, 0)
         samples = [TrainSample(step: 0, loss: 1, strength: 0)]
-        statusLine = "1/2 Katalog (zakon)…"
+        statusLine = "1/2 Ratovanje…"
         let epochs = 16
         Task { @MainActor in
             _ = lords.trainFromMatches(
@@ -1251,7 +1333,9 @@ struct AITrainingView: View {
                 epochs: epochs
             ) { step, loss01 in
                 if step == 0 {
-                    statusLine = "2/2 Partija (\(judgments.count) odluka)…"
+                    statusLine = warfareCount == 0
+                        ? "2/2 Nema ratnih odluka u označenim partijama…"
+                        : "2/2 Ratne odluke (\(warfareCount))…"
                     session.setProgress(.learning, 0.08)
                     return
                 }
@@ -1265,7 +1349,19 @@ struct AITrainingView: View {
             }
             training = false
             trained = true
-            statusLine = "Gotovo: katalog → partija (dobre↗ loše↘)."
+            if warfareCount == 0 {
+                statusLine = "Nema ratnih odluka u označenim partijama. Ratovanje nije poraslo."
+            } else {
+                let raised = ids.filter { id in
+                    guard let profile = lords.profile(id: id) else { return false }
+                    return lords.level(for: profile).warfare > (beforeWarfare[id] ?? 0) + 0.0001
+                }.count
+                if raised == 0 {
+                    statusLine = "Ratovanje nije poraslo. Temelj i osnovni vojni ostaju."
+                } else {
+                    statusLine = "Gotovo: ratovanje poraslo za \(raised) označenih lordova (\(warfareCount) ratnih odluka)."
+                }
+            }
             session.setProgress(.learning, 1)
         }
     }
