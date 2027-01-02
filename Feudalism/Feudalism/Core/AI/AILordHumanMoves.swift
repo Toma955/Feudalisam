@@ -77,6 +77,62 @@ extension GameState {
         return AILordLegalMoveCache(gameState: self, realmId: realmId, factionId: seat.id)
     }
 
+    /// Lord ima živu vojsku, a neprijatelj još ima vojnika ili kralja.
+    func aiLordHasBattleToFight(realmId: String) -> Bool {
+        guard let cache = makeAILordLegalMoveCache(realmId: realmId) else { return false }
+        return aiLordHasBattleToFight(cache: cache)
+    }
+
+    func aiLordHasBattleToFight(cache: AILordLegalMoveCache) -> Bool {
+        let ownSoldiers = cache.people.contains {
+            $0.factionId == cache.factionId && $0.role == .soldier && $0.healthPercent > 0
+        }
+        guard ownSoldiers else { return false }
+        if !cache.enemyTargets.isEmpty { return true }
+        return realmSeats.seats.contains {
+            $0.kingAlive && $0.id != cache.factionId && relation(between: cache.factionId, and: $0.id) == .enemy
+        }
+    }
+
+    /// Izvediva vojna naredba po redu politike. Slanje bez oznake prvo označi vojsku.
+    func aiPreferredBattleMove(
+        realmId: String,
+        rankedActionIds: [String],
+        cache: AILordLegalMoveCache,
+        nearRow: Int,
+        nearCol: Int
+    ) -> AILordOrderedMove? {
+        _ = realmId
+        for actionId in rankedActionIds where Self.aiArmyCommand(actionId) {
+            if let move = aiLegalMove(
+                actionId: actionId,
+                cache: cache,
+                nearRow: nearRow,
+                nearCol: nearCol
+            ) {
+                return move
+            }
+            if actionId == "action:send_army", cache.marked.isEmpty,
+               let mark = aiMarkArmyMove(cache: cache) {
+                return mark
+            }
+        }
+        if cache.marked.isEmpty {
+            return aiMarkArmyMove(cache: cache)
+        }
+        return aiSendArmyMove(cache: cache)
+    }
+
+    static func aiArmyCommand(_ actionId: String) -> Bool {
+        switch actionId {
+        case "action:mark_army", "action:send_army", "action:stance:sword", "action:stance:shield",
+             "action:ranged_attack", "action:clear_mark", "action:king_wander_on", "action:king_wander_off":
+            return true
+        default:
+            return actionId.hasPrefix("action:select_group:")
+        }
+    }
+
     /// Legalni potez za akciju politike, ili nil kad naredba sada nije izvediva.
     func aiLegalMove(
         actionId: String,

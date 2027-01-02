@@ -76,6 +76,19 @@ final class ComputerLordAI {
             return "AI"
         }()
 
+        // U ratu politika često stavi slanje ispred oznake, a čekanje ispred oznake.
+        // Dok neprijatelj ima vojsku ili kralja, lord prvo izda izvedivu vojnu naredbu.
+        if gameState.aiLordHasBattleToFight(realmId: realmId),
+           let move = gameState.aiPreferredBattleMove(
+            realmId: realmId,
+            rankedActionIds: ranked.map(\.actionId),
+            cache: cache,
+            nearRow: nearRow,
+            nearCol: nearCol
+           ) {
+            return (gameState.aiThought(for: move, tag: tag), move)
+        }
+
         for (actionId, score) in ranked {
             if actionId == "action:wait" {
                 // S aktivnim ciljem — čekanje tek ako ništa drugo nije izvedivo.
@@ -177,7 +190,10 @@ final class ComputerLordAI {
 extension GameState {
     /// Lord razmišlja po svom ritmu; potez izvršava samo kad odluči da treba (ne na fiksni sat).
     func tickAILords() {
-        guard aiEnabled else { return }
+        // Brza partija i rat protiv AI lorda moraju ići i kad je u postavkama isključeno
+        // "AI lordovi odlučuju". Inače protivnik stoji i ne izda nijednu naredbu.
+        let duelNeedsOrders = isQuickMatchPractice || (!isSoloMode && !isSandboxPlay && computerLords.contains { !$0.isDefeated })
+        guard aiEnabled || duelNeedsOrders else { return }
         if isSoloTrainingActive, soloTrainingPending != nil || isSoloTrainingShowingCorrect { return }
         let lords = computerLords.filter { !$0.isDefeated }
         guard !lords.isEmpty, currentTurn > 0 else { return }
@@ -237,6 +253,9 @@ extension GameState {
                     col: col,
                     actionId: actionId
                 )
+            }
+            if isQuickMatchPractice {
+                QuickMatchStartLog.log("\(lord.name): \(text)")
             }
         }
         publishMatchRenderFrame()

@@ -129,6 +129,45 @@ struct AILordHumanActionsTests {
         #expect(state.treasuryPaid(by: "beta") > 0)
     }
 
+    @Test("during a battle an unmarked army is marked before send or wait")
+    func battleMarksArmyBeforeSend() {
+        let state = makeMatch()
+        state.people.add(soldier(id: "b-sword", faction: "beta", row: 40, col: 40, type: .swordsman))
+        state.people.add(soldier(id: "a-sword", faction: "alpha", row: 48, col: 48, type: .swordsman))
+        #expect(state.aiLordHasBattleToFight(realmId: "beta"))
+        guard let cache = state.makeAILordLegalMoveCache(realmId: "beta") else {
+            Issue.record("Nema cachea za beta.")
+            return
+        }
+        #expect(state.aiSendArmyMove(cache: cache) == nil)
+        let ranked = ["action:send_army", "action:wait", "action:mark_army"]
+        let first = state.aiPreferredBattleMove(
+            realmId: "beta",
+            rankedActionIds: ranked,
+            cache: cache,
+            nearRow: 10,
+            nearCol: 11
+        )
+        #expect(first?.actionId == "action:mark_army")
+        let marked = state.executeAIMove(first!, forRealmId: "beta")
+        #expect(marked.ok)
+        guard let markedCache = state.makeAILordLegalMoveCache(realmId: "beta") else {
+            Issue.record("Nema cachea nakon oznake.")
+            return
+        }
+        let second = state.aiPreferredBattleMove(
+            realmId: "beta",
+            rankedActionIds: ranked,
+            cache: markedCache,
+            nearRow: 10,
+            nearCol: 11
+        )
+        #expect(second?.actionId == "action:send_army")
+        let sent = state.executeAIMove(second!, forRealmId: "beta")
+        #expect(sent.ok)
+        #expect(state.people.person(id: "b-sword")?.activity == .soldierMoving)
+    }
+
     @Test("send destinations include more than the single nearest enemy")
     func sendDestinationsAreNotOnlyNearestEnemy() {
         let state = makeMatch()

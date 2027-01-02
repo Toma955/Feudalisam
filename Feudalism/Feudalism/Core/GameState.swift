@@ -2278,6 +2278,9 @@ final class GameState: ObservableObject {
         isSandboxPlay = false
         isQuickMatchPractice = false
         selectedGameModeKind = .war
+        if realms.contains(where: { $0.lordType == .computer }) {
+            aiEnabled = true
+        }
         campaign = .standard
         campaignResult = nil
         matchPresentation = .graphics
